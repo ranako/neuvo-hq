@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { LayoutGrid, Map, Search, Layers, Box } from 'lucide-react';
 import { useAppStore } from '../../stores/useAppStore';
 import { useSpatialStore } from '../../stores/useSpatialStore';
+import { useChatDrawerStore } from '../../stores/useChatDrawerStore';
 import { OfficeFloorPlanCanvas } from '../../components/office/OfficeFloorPlanCanvas';
 import { CabinDetailDrawer } from '../../components/cabins/CabinDetailDrawer';
 import { Avatar, Button, Card } from '../../components/ui';
@@ -29,6 +30,7 @@ export function OfficePage() {
     preferences,
   } = useAppStore();
   const { spaceDimension, setSpaceDimension } = useSpatialStore();
+  const openChatDrawer = useChatDrawerStore((s) => s.openDrawer);
 
   const [search, setSearch] = useState('');
   const [viewMode, setViewMode] = useState<'map' | 'list'>(() =>
@@ -220,7 +222,7 @@ export function OfficePage() {
                 onSelectRoom={(id) => setSelectedRoomId(id)}
                 onQuickStatusChange={(st) => setUserPresence(currentUserId, st)}
                 onQuickKnock={handleQuickKnock}
-                onQuickMessage={() => navigate('/app/messages')}
+                onQuickMessage={() => openChatDrawer()}
                 onQuickMeeting={() => navigate('/app/meetings')}
               />
             </div>

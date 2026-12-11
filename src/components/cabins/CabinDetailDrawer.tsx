@@ -11,12 +11,13 @@ import {
   Check,
   Ban,
   Video,
-  Building2,
-  Laptop,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAppStore } from '../../stores/useAppStore';
 import { useCallStore } from '../../stores/useCallStore';
+import { useChatDrawerStore } from '../../stores/useChatDrawerStore';
 import { roomRtcManager } from '../../services/rtc/roomRtcManager';
 import { Avatar, Button, PresenceLabel } from '../ui';
 import { ENTRY_POLICY_META, ROOM_TYPE_LABEL } from '../../utils/helpers';
@@ -40,13 +41,13 @@ export function CabinDetailDrawer() {
     sendKnockRequest,
     cancelKnock,
     respondToKnock,
-    startOrOpenConversation,
     joinMeeting,
     setFloor,
     backendMode,
   } = useAppStore();
 
   const activeCallRoomId = useCallStore((s) => s.roomId);
+  const openDirectChat = useChatDrawerStore((s) => s.openDirectChat);
 
   const [knockNote, setKnockNote] = useState('');
   const [knockAnimating, setKnockAnimating] = useState(false);
@@ -57,27 +58,27 @@ export function CabinDetailDrawer() {
     return () => clearInterval(id);
   }, []);
 
-  // Right Contextual Panel: when no room is selected, display live Office Context (in-office vs remote + live meetings)
+  // Right Contextual Panel: when no room is selected, display live Office Context
   const room = selectedRoomId ? rooms.find((r) => r.id === selectedRoomId) : null;
 
   if (!room) {
-    const inOfficeCount = employees.filter((e) => e.workMode === 'in_office').length;
-    const remoteCount = employees.filter((e) => e.workMode === 'remote').length;
+    const onlineCount = employees.filter((e) => e.status !== 'offline').length;
+    const offlineCount = employees.length - onlineCount;
     const liveMeetings = meetings.filter((m) => m.status === 'live');
 
     return (
       <aside className="w-full lg:w-[348px] shrink-0 bg-white dark:bg-[#1B1D1B] border border-[#E5E2DC] dark:border-[#2D302D] rounded-xl flex flex-col overflow-hidden shadow-arch">
         <div className="px-5 py-4 border-b border-[#E5E2DC] dark:border-[#2D302D]">
-          <p className="text-xs text-[#777C78] dark:text-[#9EA39E]">Live Workplace Context</p>
+          <p className="text-xs text-[#777C78] dark:text-[#9EA39E]">Live Workplace Presence</p>
           <h3 className="text-base font-semibold text-[#252827] dark:text-[#F2F1ED] mt-0.5">
-            Who is in today
+            Who is online right now
           </h3>
           <div className="flex items-center gap-4 mt-2.5 text-xs text-[#777C78] dark:text-[#9EA39E] tabular-nums">
             <span className="inline-flex items-center gap-1.5">
-              <Building2 className="w-3.5 h-3.5 text-[#23865B]" /> {inOfficeCount} In office
+              <Wifi className="w-3.5 h-3.5 text-[#23865B]" /> {onlineCount} Online
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <Laptop className="w-3.5 h-3.5 text-[#3B6E8C]" /> {remoteCount} Remote
+              <WifiOff className="w-3.5 h-3.5 text-[#777C78]" /> {offlineCount} Offline
             </span>
           </div>
         </div>
@@ -86,7 +87,7 @@ export function CabinDetailDrawer() {
           {/* Team Roster Quick Jump */}
           <div className="space-y-2.5">
             <p className="text-xs font-semibold text-[#252827] dark:text-[#F2F1ED]">
-              Team Workspaces
+              Admin Cabins
             </p>
             <div className="divide-y divide-[#E5E2DC] dark:divide-[#2D302D]">
               {employees.map((emp) => {
@@ -185,6 +186,9 @@ export function CabinDetailDrawer() {
     .filter(Boolean);
   const isOwner = room.ownerId === currentUserId;
   const isInside = room.occupantIds.includes(currentUserId);
+  const ownerIsOnline = Boolean(owner && owner.status !== 'offline');
+  const isOfflineLockedCabin =
+    room.type === 'cabin' && !isOwner && !isInside && !ownerIsOnline;
   const policyMeta = ENTRY_POLICY_META[room.entryPolicy];
 
   const myPendingKnock = knocks.find(
@@ -218,8 +222,7 @@ export function CabinDetailDrawer() {
 
   const handleMessageOwner = () => {
     if (!owner) return;
-    startOrOpenConversation(owner.id);
-    navigate('/app/messages');
+    openDirectChat(owner.id);
   };
 
   return (
@@ -257,7 +260,7 @@ export function CabinDetailDrawer() {
           <div>
             <p className="text-xs text-[#777C78] dark:text-[#9EA39E]">Door policy</p>
             <p className={`text-xs font-semibold mt-1 ${policyMeta.textClass}`}>
-              {policyMeta.label}
+              {isOfflineLockedCabin ? 'Offline · Locked' : policyMeta.label}
             </p>
           </div>
           <div>
@@ -331,10 +334,25 @@ export function CabinDetailDrawer() {
                   <User className="w-3.5 h-3.5" /> Profile
                 </Button>
                 <Button variant="outline" size="sm" className="flex-1" onClick={handleMessageOwner}>
-                  <MessageSquare className="w-3.5 h-3.5" /> Message
+                  <MessageSquare className="w-3.5 h-3.5" /> Chat
                 </Button>
               </div>
             )}
+          </div>
+        )}
+
+        {/* Offline Cabin Access Gate Notice */}
+        {isOfflineLockedCabin && (
+          <div className="p-3.5 rounded-lg border border-[#E5E2DC] dark:border-[#2D302D] bg-[#F3F1EC]/75 dark:bg-[#141514] space-y-1.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#252827] dark:text-[#F2F1ED]">
+              <WifiOff className="w-3.5 h-3.5 text-[#777C78]" />
+              <span>{owner?.name ?? 'Cabin owner'} is currently offline</span>
+            </div>
+            <p className="text-xs text-[#777C78] dark:text-[#9EA39E] leading-relaxed">
+              Knocking and cabin entry unlock automatically in real time as soon as{' '}
+              {owner?.name ?? 'the owner'} signs in and comes online. You can still leave them a
+              live chat message.
+            </p>
           </div>
         )}
 
@@ -355,30 +373,34 @@ export function CabinDetailDrawer() {
               </span>
             </div>
             <p className="text-xs text-[#777C78] dark:text-[#D1D5DB]">
-              Notice the ripple at {room.name}’s doorway. Test {owner?.name}’s response below or
-              switch perspective in the sidebar:
+              Waiting for {owner?.name ?? 'the owner'} to answer your knock on {room.name} in real
+              time.
             </p>
             <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => respondToKnock(myPendingKnock.id, 'accepted')}
-              >
-                <Check className="w-3.5 h-3.5" /> Simulate Accept
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => respondToKnock(myPendingKnock.id, 'rejected')}
-              >
-                <Ban className="w-3.5 h-3.5" /> Reject
-              </Button>
+              {backendMode !== 'firebase' && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => respondToKnock(myPendingKnock.id, 'accepted')}
+                  >
+                    <Check className="w-3.5 h-3.5" /> Simulate Accept
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => respondToKnock(myPendingKnock.id, 'rejected')}
+                  >
+                    <Ban className="w-3.5 h-3.5" /> Reject
+                  </Button>
+                </>
+              )}
               <Button
                 size="sm"
                 variant="ghost"
                 onClick={() => cancelKnock(myPendingKnock.id)}
               >
-                Cancel
+                Cancel Knock
               </Button>
             </div>
           </div>
@@ -490,6 +512,7 @@ export function CabinDetailDrawer() {
         {/* Optional Knock Note */}
         {!isOwner &&
           !isInside &&
+          !isOfflineLockedCabin &&
           room.type === 'cabin' &&
           room.entryPolicy !== 'open' &&
           room.entryPolicy !== 'dnd' &&
@@ -575,6 +598,10 @@ export function CabinDetailDrawer() {
               Leave {room.name}
             </Button>
           </>
+        ) : isOfflineLockedCabin ? (
+          <Button className="w-full" variant="outline" disabled>
+            <Lock className="w-4 h-4" /> {owner?.name ?? 'Owner'} is Offline
+          </Button>
         ) : room.entryPolicy === 'open' || room.type !== 'cabin' ? (
           <Button className="w-full" onClick={() => enterRoomDirect(room.id, currentUserId)}>
             <DoorOpen className="w-4 h-4" /> Enter {room.type === 'cabin' ? 'Cabin' : 'Space'}

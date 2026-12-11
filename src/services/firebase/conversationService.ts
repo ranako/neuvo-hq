@@ -1,6 +1,8 @@
 import {
+  arrayUnion,
   collection,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -144,5 +146,45 @@ export async function updateGroupConversation(
     await updateDoc(doc(db, 'conversations', safeId), data);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export const TEAM_CONVERSATION_ID = 'team_neuvo_haus';
+
+/**
+ * Ensures the shared "Neuvo Haus Team" group chat exists and includes the signed-in admin.
+ */
+export async function ensureTeamConversationJoined(): Promise<string> {
+  const myUid = auth.currentUser?.uid;
+  if (!myUid) throw new Error('Authentication required.');
+  const safeMe = sanitizeId(myUid);
+  const convRef = doc(db, 'conversations', TEAM_CONVERSATION_ID);
+
+  try {
+    const snap = await getDoc(convRef);
+    const nowTs = serverTimestamp();
+    if (!snap.exists()) {
+      await setDoc(convRef, {
+        type: 'group',
+        title: 'Neuvo Haus Team',
+        participantIds: [safeMe],
+        lastMessage: 'Welcome to the live Neuvo Haus team channel.',
+        lastMessageAt: nowTs,
+        createdBy: safeMe,
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      });
+      return TEAM_CONVERSATION_ID;
+    }
+    const existing = snap.data() as Omit<ConversationDoc, 'id'>;
+    if (!existing.participantIds.includes(safeMe)) {
+      await updateDoc(convRef, {
+        participantIds: arrayUnion(safeMe),
+        updatedAt: nowTs,
+      });
+    }
+    return TEAM_CONVERSATION_ID;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `conversations/${TEAM_CONVERSATION_ID}`);
   }
 }

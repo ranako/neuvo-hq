@@ -31,14 +31,94 @@ import {
   VirtualLocation,
 } from './types';
 
+export const PRESENCE_HEARTBEAT_MS = 20_000;
+export const PRESENCE_STALE_MS = 45_000;
+
+let activePresenceState: {
+  status: RealtimePresenceStatus;
+  location: VirtualLocation;
+  roomId: string | null;
+} = {
+  status: 'available',
+  location: 'personal_cabin',
+  roomId: null,
+};
+
 export function isRealtimeDbConfigured(): boolean {
   return rtdb !== null;
 }
 
 /**
- * Starts connection monitoring for the authenticated employee.
- * Uses Firebase Realtime Database (`.info/connected` + `onDisconnect`) when configured,
- * and falls back gracefully to Firestore `presenceFallback/{uid}` if RTDB is not yet enabled.
+ * Determines whether a colleague's presence record represents an actively online session.
+ * Automatically treats stale heartbeats (>45s old) as offline so crashed tabs never stay "Online".
+ */
+export function isPresenceRecordOnline(
+  record: PresenceRecord | undefined,
+  now = Date.now()
+): boolean {
+  if (!record) return false;
+  if (record.status === 'offline' || record.connectionState === 'offline') return false;
+  if (rtdb && record.connectionState === 'online') return true;
+  if (!record.lastChanged) return false;
+  return now - record.lastChanged <= PRESENCE_STALE_MS;
+}
+
+async function writeFirestorePresenceHeartbeat(
+  safeUid: string,
+  state: {
+    status: RealtimePresenceStatus;
+    location: VirtualLocation;
+    roomId: string | null;
+  }
+): Promise<void> {
+  await setDoc(doc(db, 'presenceFallback', safeUid), {
+    uid: safeUid,
+    status: state.status,
+    location: state.location,
+    roomId: state.roomId ? sanitizeId(state.roomId) : null,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+/**
+ * Marks the current user offline immediately (called on logout and tab unload).
+ */
+export async function markPresenceOfflineNow(): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const safeUid = sanitizeId(uid);
+
+  activePresenceState = {
+    ...activePresenceState,
+    status: 'offline',
+    roomId: null,
+  };
+
+  if (rtdb) {
+    try {
+      await rtdbUpdate(ref(rtdb, `presence/${safeUid}`), {
+        uid: safeUid,
+        status: 'offline',
+        roomId: '',
+        connectionState: 'offline',
+        lastChanged: rtdbServerTimestamp(),
+      });
+    } catch {
+      // ignore disconnect errors
+    }
+  }
+
+  try {
+    await writeFirestorePresenceHeartbeat(safeUid, activePresenceState);
+  } catch {
+    // ignore disconnect errors
+  }
+}
+
+/**
+ * Starts real-time presence tracking + 20-second heartbeat for the authenticated admin.
+ * Writes to Firestore `presenceFallback/{uid}` (authoritative for Firestore Security Rules)
+ * and mirrors to RTDB `.info/connected` + `onDisconnect` when configured.
  */
 export function startPresenceTracking(options?: {
   initialStatus?: RealtimePresenceStatus;
@@ -48,63 +128,75 @@ export function startPresenceTracking(options?: {
   const uid = auth.currentUser?.uid;
   if (!uid) return () => {};
   const safeUid = sanitizeId(uid);
-  const status = options?.initialStatus ?? 'available';
-  const location = options?.initialLocation ?? 'personal_cabin';
-  const roomId = options?.roomId ? sanitizeId(options.roomId) : '';
 
+  activePresenceState = {
+    status: options?.initialStatus ?? 'available',
+    location: options?.initialLocation ?? 'personal_cabin',
+    roomId: options?.roomId ? sanitizeId(options.roomId) : null,
+  };
+
+  const pushHeartbeat = () => {
+    if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+    if (activePresenceState.status === 'offline') return;
+    void writeFirestorePresenceHeartbeat(safeUid, activePresenceState).catch(() => {});
+  };
+
+  // Immediate online publish
+  pushHeartbeat();
+
+  // Keep presence alive every 20s so other connected screens & Firestore rules know user is live
+  const heartbeatId = window.setInterval(pushHeartbeat, PRESENCE_HEARTBEAT_MS);
+
+  // Refresh immediately when tab regains visibility
+  const handleVisibility = () => {
+    if (document.visibilityState === 'visible') {
+      pushHeartbeat();
+    }
+  };
+  document.addEventListener('visibilitychange', handleVisibility);
+
+  // Best-effort instant offline transition on tab close
+  const handlePageHide = () => {
+    void markPresenceOfflineNow();
+  };
+  window.addEventListener('pagehide', handlePageHide);
+  window.addEventListener('beforeunload', handlePageHide);
+
+  let unsubRtdb: (() => void) | null = null;
   if (rtdb) {
     const userPresenceRef = ref(rtdb, `presence/${safeUid}`);
     const connectedRef = ref(rtdb, '.info/connected');
 
-    const unsub = onValue(connectedRef, (snap) => {
+    unsubRtdb = onValue(connectedRef, (snap) => {
       if (snap.val() !== true) return;
       void onDisconnect(userPresenceRef)
         .set({
           uid: safeUid,
           status: 'offline',
-          location,
-          roomId,
+          location: activePresenceState.location,
+          roomId: '',
           connectionState: 'offline',
           lastChanged: rtdbServerTimestamp(),
         })
         .then(() =>
           rtdbSet(userPresenceRef, {
             uid: safeUid,
-            status,
-            location,
-            roomId,
+            status: activePresenceState.status,
+            location: activePresenceState.location,
+            roomId: activePresenceState.roomId ?? '',
             connectionState: 'online',
             lastChanged: rtdbServerTimestamp(),
           })
         );
     });
-
-    return () => {
-      unsub();
-    };
   }
 
-  // Fallback: write initial presence once to Firestore presenceFallback (no polling)
-  void setDoc(
-    doc(db, 'presenceFallback', safeUid),
-    {
-      uid: safeUid,
-      status,
-      location,
-      roomId: roomId || null,
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  ).catch((error) => {
-    console.warn('Presence fallback init error:', error);
-  });
-
-  const handleBeforeUnload = () => {
-    // Best-effort offline update; real reliable disconnect requires RTDB onDisconnect
-  };
-  window.addEventListener('beforeunload', handleBeforeUnload);
   return () => {
-    window.removeEventListener('beforeunload', handleBeforeUnload);
+    window.clearInterval(heartbeatId);
+    document.removeEventListener('visibilitychange', handleVisibility);
+    window.removeEventListener('pagehide', handlePageHide);
+    window.removeEventListener('beforeunload', handlePageHide);
+    unsubRtdb?.();
   };
 }
 
@@ -118,13 +210,19 @@ export async function updateMyPresence(payload: {
   if (!uid) throw new Error('Authentication required.');
   const safeUid = sanitizeId(uid);
 
+  activePresenceState = {
+    status: payload.status,
+    location: payload.location ?? activePresenceState.location,
+    roomId: payload.roomId !== undefined ? payload.roomId : activePresenceState.roomId,
+  };
+
   if (rtdb) {
     const userPresenceRef = ref(rtdb, `presence/${safeUid}`);
     const patch: Record<string, unknown> = {
       uid: safeUid,
-      status: payload.status,
-      location: payload.location ?? 'personal_cabin',
-      connectionState: payload.status === 'offline' ? 'offline' : 'online',
+      status: activePresenceState.status,
+      location: activePresenceState.location,
+      connectionState: activePresenceState.status === 'offline' ? 'offline' : 'online',
       lastChanged: rtdbServerTimestamp(),
     };
     if (payload.roomId !== undefined) {
@@ -134,18 +232,11 @@ export async function updateMyPresence(payload: {
       patch.activity = clampString(payload.activity, 140);
     }
     await rtdbUpdate(userPresenceRef, patch);
-    return;
   }
 
   const path = `presenceFallback/${safeUid}`;
   try {
-    await setDoc(doc(db, 'presenceFallback', safeUid), {
-      uid: safeUid,
-      status: payload.status,
-      location: payload.location ?? 'personal_cabin',
-      roomId: payload.roomId ? sanitizeId(payload.roomId) : null,
-      updatedAt: serverTimestamp(),
-    });
+    await writeFirestorePresenceHeartbeat(safeUid, activePresenceState);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

@@ -23,6 +23,7 @@ import { AdminGovernancePage } from './pages/admin/AdminGovernancePage';
 import { WorkspaceHubPage } from './pages/app/WorkspaceHubPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FirebaseProvider } from './contexts/FirebaseContext';
+import { RequireAuth } from './components/auth/RequireAuth';
 
 export default function App() {
   const theme = useAppStore((s) => s.preferences.theme);
@@ -45,10 +46,24 @@ export default function App() {
             <Route path="/" element={<LandingPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/signup" element={<SignupPage />} />
-            <Route path="/onboarding" element={<OnboardingPage />} />
+            <Route
+              path="/onboarding"
+              element={
+                <RequireAuth>
+                  <OnboardingPage />
+                </RequireAuth>
+              }
+            />
 
-            {/* Main Application Workspace Routes */}
-            <Route path="/app" element={<AppShell />}>
+            {/* Main Application Workspace Routes (Strict Firebase Auth Wall) */}
+            <Route
+              path="/app"
+              element={
+                <RequireAuth>
+                  <AppShell />
+                </RequireAuth>
+              }
+            >
               <Route index element={<DashboardPage />} />
               <Route path="office" element={<OfficePage />} />
               <Route path="projects" element={<WorkspaceHubPage />} />
@@ -60,8 +75,15 @@ export default function App() {
               <Route path="settings" element={<SettingsPage />} />
             </Route>
 
-            {/* Administration Routes */}
-            <Route path="/admin" element={<AppShell />}>
+            {/* Administration Routes (Strict Firebase Auth Wall) */}
+            <Route
+              path="/admin"
+              element={
+                <RequireAuth>
+                  <AppShell />
+                </RequireAuth>
+              }
+            >
               <Route index element={<AdminDashboardPage />} />
               <Route path="office" element={<AdminOfficeEditorPage />} />
               <Route path="employees" element={<AdminEmployeesPage />} />

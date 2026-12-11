@@ -14,6 +14,7 @@ import {
 import { Avatar, BrandLogo, Button, PresenceLabel } from '../../components/ui';
 import { useAppStore } from '../../stores/useAppStore';
 import { useSpatialStore } from '../../stores/useSpatialStore';
+import { useFirebase } from '../../contexts/FirebaseContext';
 import { EMPLOYEE_AVATARS, HERO_LIVING_OFFICE_IMAGE } from '../../data/mockData';
 
 const SPATIAL_ZONES = [
@@ -26,9 +27,9 @@ const SPATIAL_ZONES = [
   },
   {
     index: '02',
-    name: 'Glass Employee Cabins',
+    name: 'Glass Admin Cabins',
     description:
-      'Five private architectural cabins with pivoting oak doors, visible presence indicators, and respectful knock-to-enter permissions.',
+      'Four private architectural cabins for Niloy, Kenil, Shivam, and Aatmaja with live presence and online-only door access.',
     icon: DoorOpen,
   },
   {
@@ -49,14 +50,18 @@ const SPATIAL_ZONES = [
 
 export function LandingPage() {
   const navigate = useNavigate();
-  const { loginDemo, preferences, toggleTheme } = useAppStore();
+  const { preferences, toggleTheme } = useAppStore();
+  const { isFirebaseSession } = useFirebase();
   const setSpaceDimension = useSpatialStore((s) => s.setSpaceDimension);
   const [knockState, setKnockState] = useState<'idle' | 'knocking' | 'accepted' | 'declined'>('idle');
 
   const handleEnterHQ = (dimension: '2d' | '3d' = '2d') => {
     setSpaceDimension(dimension);
-    loginDemo('emp_niloy');
-    navigate('/app/office');
+    if (isFirebaseSession) {
+      navigate('/app/office');
+    } else {
+      navigate('/login', { state: { from: '/app/office' } });
+    }
   };
 
   return (
@@ -85,7 +90,7 @@ export function LandingPage() {
               to="/login"
               className="hover:text-[#191919] dark:hover:text-[#F5F5F2] transition-colors"
             >
-              Employee Sign In
+              Admin Sign In
             </Link>
           </nav>
 
@@ -103,7 +108,7 @@ export function LandingPage() {
               )}
             </button>
             <Button size="sm" onClick={() => handleEnterHQ('2d')}>
-              Enter Studio
+              {isFirebaseSession ? 'Enter Studio' : 'Sign In to Enter'}
             </Button>
           </div>
         </div>
@@ -114,29 +119,32 @@ export function LandingPage() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
           <div className="lg:col-span-6 space-y-6">
             <p className="text-[11px] font-medium uppercase tracking-[0.18em] text-[#982D35] dark:text-[#F09BA1]">
-              Neuvo Haus · Internal Digital Headquarters
+              Neuvo Haus · Private Digital Headquarters
             </p>
             <h1 className="text-[clamp(2.5rem,4.6vw,3.8rem)] font-semibold tracking-tight leading-[1.04] [text-wrap:balance]">
               Your office. Without the walls.
             </h1>
             <p className="text-base text-[#777C78] dark:text-[#A0A0A0] max-w-lg leading-relaxed">
               Walk freely through Neuvo Haus’s minimal 3D studio. Visit colleagues at their glass
-              cabins, knock before stepping inside, join live meetings, and collaborate without
-              leaving the space.
+              cabins once they come online, knock before stepping inside, and collaborate live in
+              real time.
             </p>
 
             <div className="pt-2 flex flex-wrap items-center gap-3">
               <Button size="lg" onClick={() => handleEnterHQ('2d')}>
-                Enter 2D Office <ArrowRight className="w-4 h-4" />
+                {isFirebaseSession ? 'Enter 2D Office' : 'Sign In · 2D Office'}{' '}
+                <ArrowRight className="w-4 h-4" />
               </Button>
               <Button variant="outline" size="lg" onClick={() => handleEnterHQ('3d')}>
-                Explore 3D Space
+                {isFirebaseSession ? 'Explore 3D Space' : 'Sign In · 3D Space'}
               </Button>
-              <Link to="/login">
-                <Button variant="ghost" size="lg">
-                  Sign in
-                </Button>
-              </Link>
+              {!isFirebaseSession && (
+                <Link to="/signup">
+                  <Button variant="ghost" size="lg">
+                    Activate Invite
+                  </Button>
+                </Link>
+              )}
             </div>
 
             <div className="pt-4 border-t border-[#E5E2DC] dark:border-[#2A2C2A] flex flex-wrap gap-x-6 gap-y-2 text-xs text-[#777C78] dark:text-[#A0A0A0]">

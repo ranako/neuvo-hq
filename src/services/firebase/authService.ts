@@ -16,6 +16,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -24,6 +25,8 @@ import {
   writeBatch,
   deleteDoc,
 } from 'firebase/firestore';
+import { markPresenceOfflineNow } from './presenceService';
+import { claimAssignedCabinOnLogin, vacateRoomsOnLogout } from './roomService';
 import {
   auth,
   BOOTSTRAPPED_OWNER_EMAIL,
@@ -100,6 +103,13 @@ export async function resendVerificationEmail(): Promise<void> {
 }
 
 export async function logoutUser(): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (uid) {
+    await Promise.allSettled([
+      markPresenceOfflineNow(),
+      vacateRoomsOnLogout(uid),
+    ]);
+  }
   await signOut(auth);
 }
 
@@ -140,6 +150,9 @@ export async function resolveAndActivateUser(
         message: 'Your Neuvo Haus employee account has been deactivated by an administrator.',
       };
     }
+    if (profile.assignedCabinId) {
+      void claimAssignedCabinOnLogin(profile.assignedCabinId, uid).catch(() => {});
+    }
     return { firebaseUser, profile, status: 'active' };
   }
 
@@ -147,15 +160,19 @@ export async function resolveAndActivateUser(
   const normalizedEmail = firebaseUser.email.trim().toLowerCase();
   const isBootstrappedOwner = normalizedEmail === BOOTSTRAPPED_OWNER_EMAIL;
 
-  let assignedRole: NeuvoRole = 'employee';
+  let assignedRole: NeuvoRole = 'administrator';
   let assignedDeptId = 'dept_mgmt';
-  let assignedTitle = 'Founder & Workspace Owner';
+  let assignedTitle = 'Founder & Owner';
+  let assignedCabinId: string | null = null;
+  let inviteeName: string | null = null;
   let inviteDocId: string | null = null;
 
   if (isBootstrappedOwner) {
     assignedRole = 'owner';
     assignedDeptId = 'dept_mgmt';
-    assignedTitle = 'Founder / Owner';
+    assignedTitle = 'Founder & Owner';
+    assignedCabinId = 'room_cabin_niloy';
+    inviteeName = 'Niloy Das';
   } else {
     inviteDocId = emailToInviteId(normalizedEmail);
     const inviteRef = doc(db, 'employeeInvites', inviteDocId);
@@ -191,10 +208,12 @@ export async function resolveAndActivateUser(
     assignedRole = invite.role;
     assignedDeptId = invite.departmentId;
     assignedTitle = invite.jobTitle;
+    assignedCabinId = invite.assignedCabinId ?? null;
+    inviteeName = invite.inviteeName ?? null;
   }
 
   const displayName = clampString(
-    firebaseUser.displayName || normalizedEmail.split('@')[0],
+    firebaseUser.displayName || inviteeName || normalizedEmail.split('@')[0],
     100
   );
   const photoURL = clampString(firebaseUser.photoURL || '', 512);
@@ -209,9 +228,9 @@ export async function resolveAndActivateUser(
     departmentId: assignedDeptId,
     role: assignedRole,
     jobTitle: clampString(assignedTitle, 120),
-    bio: 'Member of Neuvo Haus HQ.',
+    bio: 'Administrator at Neuvo Haus HQ.',
     workMode: 'in_office',
-    assignedCabinId: null,
+    assignedCabinId: assignedCabinId ? sanitizeId(assignedCabinId) : null,
     location: 'Neuvo Haus Studio',
     timezone: 'IST (UTC+5:30)',
     isActive: true,
@@ -226,9 +245,9 @@ export async function resolveAndActivateUser(
     departmentId: assignedDeptId,
     role: assignedRole,
     jobTitle: clampString(assignedTitle, 120),
-    bio: 'Member of Neuvo Haus HQ.',
+    bio: 'Administrator at Neuvo Haus HQ.',
     workMode: 'in_office',
-    assignedCabinId: null,
+    assignedCabinId: assignedCabinId ? sanitizeId(assignedCabinId) : null,
     location: 'Neuvo Haus Studio',
     timezone: 'IST (UTC+5:30)',
     isActive: true,
@@ -248,6 +267,10 @@ export async function resolveAndActivateUser(
     handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
   }
 
+  if (assignedCabinId) {
+    void claimAssignedCabinOnLogin(assignedCabinId, uid).catch(() => {});
+  }
+
   const createdSnap = await getDoc(userRef);
   return {
     firebaseUser,
@@ -259,6 +282,28 @@ export async function resolveAndActivateUser(
 // ============================================================================
 // INVITE-ONLY ALLOWLIST MANAGEMENT (Owner / Administrator only)
 // ============================================================================
+
+export function subscribeEmployeeInvites(
+  onData: (invites: EmployeeInviteDoc[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const path = 'employeeInvites';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(
+        snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<EmployeeInviteDoc, 'id'>),
+        }))
+      );
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
+}
 
 export async function listEmployeeInvites(): Promise<EmployeeInviteDoc[]> {
   const path = 'employeeInvites';
@@ -276,9 +321,11 @@ export async function listEmployeeInvites(): Promise<EmployeeInviteDoc[]> {
 
 export async function createEmployeeInvite(payload: {
   email: string;
+  inviteeName?: string;
   role: NeuvoRole;
   departmentId: string;
   jobTitle: string;
+  assignedCabinId?: string | null;
 }): Promise<string> {
   const actorUid = auth.currentUser?.uid;
   if (!actorUid) throw new Error('Authentication required.');
@@ -288,17 +335,25 @@ export async function createEmployeeInvite(payload: {
   const path = `employeeInvites/${inviteId}`;
   const nowTs = serverTimestamp();
 
+  const body: Record<string, unknown> = {
+    email: cleanEmail,
+    role: payload.role,
+    departmentId: sanitizeId(payload.departmentId),
+    jobTitle: clampString(payload.jobTitle || 'Studio Admin', 120),
+    invitedBy: sanitizeId(actorUid),
+    status: 'pending',
+    createdAt: nowTs,
+    updatedAt: nowTs,
+  };
+  if (payload.inviteeName?.trim()) {
+    body.inviteeName = clampString(payload.inviteeName, 100);
+  }
+  if (payload.assignedCabinId?.trim()) {
+    body.assignedCabinId = sanitizeId(payload.assignedCabinId);
+  }
+
   try {
-    await setDoc(doc(db, 'employeeInvites', inviteId), {
-      email: cleanEmail,
-      role: payload.role,
-      departmentId: sanitizeId(payload.departmentId),
-      jobTitle: clampString(payload.jobTitle || 'Studio Member', 120),
-      invitedBy: sanitizeId(actorUid),
-      status: 'pending',
-      createdAt: nowTs,
-      updatedAt: nowTs,
-    });
+    await setDoc(doc(db, 'employeeInvites', inviteId), body);
     return inviteId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);

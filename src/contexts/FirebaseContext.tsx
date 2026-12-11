@@ -6,7 +6,9 @@ import {
   ConversationDoc,
   DepartmentDoc,
   DirectoryProfileDoc,
+  ensureTeamConversationJoined,
   getOwnUserProfile,
+  isPresenceRecordOnline,
   KnowledgeArticleDoc,
   KnockDoc,
   MeetingDoc,
@@ -30,6 +32,7 @@ import {
   subscribeProjectsForUser,
   subscribeRooms,
   subscribeToAuthChanges,
+  syncFourAdminOfficeLayout,
   tsToMillis,
   UserProfileDoc,
 } from '../services/firebase';
@@ -73,6 +76,7 @@ interface FirebaseContextValue {
   needsWorkspaceBootstrap: boolean;
   refreshProfile: () => Promise<void>;
   bootstrapWorkspace: () => Promise<{ alreadySeeded: boolean }>;
+  syncFourAdminLayout: () => Promise<{ updated: number; removed: number }>;
 }
 
 const FirebaseContext = createContext<FirebaseContextValue | null>(null);
@@ -96,10 +100,14 @@ function mapRoleToUi(role: NeuvoRole): UserRole {
 function mapPresenceToUi(
   record: PresenceRecord | undefined,
   workMode: 'in_office' | 'remote' | undefined,
-  isCurrentUser: boolean
+  isCurrentUser: boolean,
+  nowMs: number
 ): PresenceStatus {
   if (!record) {
     if (isCurrentUser) return workMode === 'remote' ? 'remote' : 'in_office';
+    return 'offline';
+  }
+  if (!isCurrentUser && !isPresenceRecordOnline(record, nowMs)) {
     return 'offline';
   }
   if (record.connectionState === 'offline' || record.status === 'offline') return 'offline';
@@ -135,6 +143,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const directoryRef = useRef<DirectoryProfileDoc[]>([]);
   const presenceRef = useRef<Record<string, PresenceRecord>>({});
   const profileRef = useRef<UserProfileDoc | null>(null);
+  const prevOnlineUidsRef = useRef<Set<string> | null>(null);
+  const seenNotifIdsRef = useRef<Set<string> | null>(null);
 
   const syncEmployeesToStore = useCallback(() => {
     const profile = profileRef.current;
@@ -142,6 +152,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
     const dirList = directoryRef.current;
     const pMap = presenceRef.current;
+    const nowMs = Date.now();
 
     const merged: Employee[] = dirList.map((d) => {
       const isMe = d.uid === profile.uid;
@@ -154,7 +165,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         title: d.jobTitle || 'Studio Member',
         departmentId: d.departmentId || 'dept_mgmt',
         role: mapRoleToUi(d.role),
-        status: mapPresenceToUi(rec, workMode, isMe),
+        status: mapPresenceToUi(rec, workMode, isMe, nowMs),
         workMode,
         assignedCabinId: d.assignedCabinId ?? null,
         initials: getInitials(d.displayName || 'NM'),
@@ -176,7 +187,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         title: profile.jobTitle || 'Studio Member',
         departmentId: profile.departmentId || 'dept_mgmt',
         role: mapRoleToUi(profile.role),
-        status: mapPresenceToUi(pMap[profile.uid], workMode, true),
+        status: mapPresenceToUi(pMap[profile.uid], workMode, true, nowMs),
         workMode,
         assignedCabinId: profile.assignedCabinId ?? null,
         initials: getInitials(profile.displayName || 'NM'),
@@ -186,6 +197,29 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         location: profile.location || 'Neuvo Haus Studio',
         timezone: profile.timezone || 'IST (UTC+5:30)',
       });
+    }
+
+    // Detect live offline -> online transitions for colleagues (after initial snapshot settles)
+    const currentOnlineUids = new Set(
+      merged.filter((e) => e.id !== profile.uid && e.status !== 'offline').map((e) => e.id)
+    );
+    if (prevOnlineUidsRef.current !== null && dirList.length > 0) {
+      for (const emp of merged) {
+        if (
+          emp.id !== profile.uid &&
+          emp.status !== 'offline' &&
+          !prevOnlineUidsRef.current.has(emp.id)
+        ) {
+          useAppStore.getState().pushToast({
+            title: `${emp.name} is now online`,
+            description: 'Live presence updated — their cabin is now reachable.',
+            variant: 'success',
+          });
+        }
+      }
+      prevOnlineUidsRef.current = currentOnlineUids;
+    } else if (dirList.length > 0) {
+      prevOnlineUidsRef.current = currentOnlineUids;
     }
 
     useAppStore.getState().hydrateFirebaseState({
@@ -219,6 +253,17 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     return res;
   }, []);
 
+  const syncFourAdminLayout = useCallback(async () => {
+    const res = await syncFourAdminOfficeLayout();
+    await recordAuditLog({
+      action: 'sync_four_admin_layout',
+      resourceType: 'rooms',
+      resourceId: 'neuvo_haus_4_admins',
+      summary: `Synced 4-admin floor plan (updated ${res.updated}, removed ${res.removed})`,
+    });
+    return res;
+  }, []);
+
   // 1. Auth state listener
   useEffect(() => {
     let cancelled = false;
@@ -228,6 +273,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
       if (!fbUser) {
         profileRef.current = null;
+        prevOnlineUidsRef.current = null;
+        seenNotifIdsRef.current = null;
         setUserProfile(null);
         setAuthStatus('signed_out');
         setAuthMessage(null);
@@ -290,13 +337,24 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     const isAdminOrOwner =
       userProfile.role === 'owner' || userProfile.role === 'administrator';
 
+    // Ensure every active admin is automatically joined into the shared Neuvo Haus Team chat
+    void ensureTeamConversationJoined().catch(() => {});
+
     const stopPresence = startPresenceTracking({
       initialStatus: 'available',
       initialLocation: userProfile.workMode === 'remote' ? 'remote' : 'personal_cabin',
       roomId: userProfile.assignedCabinId ?? null,
     });
 
-    const unsubs: Array<() => void> = [stopPresence];
+    // Periodic staleness re-evaluator so crashed/closed tabs flip colleagues offline without reload
+    const stalenessInterval = window.setInterval(() => {
+      syncEmployeesToStore();
+    }, 10_000);
+
+    const unsubs: Array<() => void> = [
+      stopPresence,
+      () => window.clearInterval(stalenessInterval),
+    ];
 
     unsubs.push(
       subscribeAllPresence((map) => {
@@ -417,6 +475,24 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           read: n.isRead,
           relatedKnockId: n.type.startsWith('knock_') ? (n.referenceId ?? undefined) : undefined,
         }));
+
+        if (seenNotifIdsRef.current === null) {
+          seenNotifIdsRef.current = new Set(docs.map((d) => d.id));
+        } else {
+          for (const d of docs) {
+            if (!seenNotifIdsRef.current.has(d.id)) {
+              seenNotifIdsRef.current.add(d.id);
+              if (!d.isRead && (d.type === 'new_message' || d.type === 'knock_accepted')) {
+                useAppStore.getState().pushToast({
+                  title: d.title,
+                  description: d.message,
+                  variant: d.type === 'knock_accepted' ? 'success' : 'default',
+                });
+              }
+            }
+          }
+        }
+
         useAppStore.getState().hydrateFirebaseState({ notifications: mapped });
       })
     );
@@ -475,6 +551,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         needsWorkspaceBootstrap,
         refreshProfile,
         bootstrapWorkspace,
+        syncFourAdminLayout,
       }}
     >
       {children}

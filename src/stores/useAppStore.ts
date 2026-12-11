@@ -413,6 +413,17 @@ export const useAppStore = create<AppState>()(
       enterRoomDirect: (roomId, employeeId) => {
         const room = get().rooms.find((r) => r.id === roomId);
         if (!room) return;
+        if (room.type === 'cabin' && room.ownerId && room.ownerId !== employeeId) {
+          const owner = get().employees.find((e) => e.id === room.ownerId);
+          if (!owner || owner.status === 'offline') {
+            get().pushToast({
+              title: `${owner?.name ?? 'Cabin owner'} is currently offline`,
+              description: `You can enter or knock on ${room.name} once they come online.`,
+              variant: 'warning',
+            });
+            return;
+          }
+        }
         if (get().backendMode === 'firebase' && employeeId === get().currentUserId) {
           const prevRooms = get().rooms.filter(
             (r) => r.id !== roomId && r.occupantIds.includes(employeeId)
@@ -542,6 +553,15 @@ export const useAppStore = create<AppState>()(
         }
         if (room.ownerId === requester.id) {
           return { ok: false, reason: 'This is your own cabin.' };
+        }
+        const targetOwner = state.employees.find((e) => e.id === room.ownerId);
+        if (!targetOwner || targetOwner.status === 'offline') {
+          get().pushToast({
+            title: `${targetOwner?.name ?? 'Cabin owner'} is offline`,
+            description: `You can knock on ${room.name} once they sign in and come online.`,
+            variant: 'warning',
+          });
+          return { ok: false, reason: 'Cabin owner is currently offline.' };
         }
         if (room.entryPolicy === 'dnd') {
           return { ok: false, reason: 'Cabin is currently in Do Not Disturb mode.' };

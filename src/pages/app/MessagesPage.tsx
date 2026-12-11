@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { DocumentSnapshot } from 'firebase/firestore';
 import { Send, Plus, MessageSquare, Users, Pencil, Trash2, Check, X } from 'lucide-react';
 import { useAppStore } from '../../stores/useAppStore';
@@ -41,6 +41,7 @@ export function MessagesPage() {
   const [cursorDoc, setCursorDoc] = useState<DocumentSnapshot | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasMoreOlder, setHasMoreOlder] = useState(false);
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
 
   // Edit message state
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
@@ -115,6 +116,10 @@ export function MessagesPage() {
             isDeleted: false,
           }))
       : [];
+
+  useEffect(() => {
+    threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [displayMessages.length, activeConv?.id]);
 
   const isGroup = activeConv?.type === 'group';
   const peerId = !isGroup
@@ -422,6 +427,7 @@ export function MessagesPage() {
                   );
                 })
               )}
+              <div ref={threadEndRef} />
             </div>
 
             <form

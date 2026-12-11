@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowRight,
@@ -9,7 +9,7 @@ import {
   MailCheck,
   ShieldCheck,
 } from 'lucide-react';
-import { Avatar, BrandLogo, Button, Card } from '../../components/ui';
+import { BrandLogo, Button, Card } from '../../components/ui';
 import { useAppStore } from '../../stores/useAppStore';
 import { useFirebase } from '../../contexts/FirebaseContext';
 import {
@@ -26,7 +26,7 @@ function formatAuthError(err: unknown): string {
     return 'Incorrect email or password. Check your credentials or reset your password.';
   }
   if (raw.includes('auth/user-not-found')) {
-    return 'No Neuvo Haus account found for that email. Register with an admin invite first.';
+    return 'No Neuvo Haus account found for that email. Activate your invited account first.';
   }
   if (raw.includes('auth/operation-not-allowed')) {
     return 'Email/Password sign-in is not yet enabled in Firebase Console. Use Continue with Google, or enable Email/Password under Authentication → Sign-in method.';
@@ -45,8 +45,15 @@ function formatAuthError(err: unknown): string {
 
 export function LoginPage() {
   const navigate = useNavigate();
-  const { loginDemo, employees, pushToast } = useAppStore();
-  const { authStatus, authMessage } = useFirebase();
+  const location = useLocation();
+  const { pushToast } = useAppStore();
+  const { authReady, isFirebaseSession, authStatus, authMessage } = useFirebase();
+
+  const redirectTarget =
+    (location.state as { from?: string } | null)?.from &&
+    (location.state as { from?: string }).from !== '/login'
+      ? (location.state as { from: string }).from
+      : '/app/office';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -56,6 +63,12 @@ export function LoginPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (authReady && isFirebaseSession) {
+      navigate(redirectTarget, { replace: true });
+    }
+  }, [authReady, isFirebaseSession, navigate, redirectTarget]);
+
   const handleGoogleSignIn = async () => {
     setBusy(true);
     setErrorMsg(null);
@@ -64,13 +77,13 @@ export function LoginPage() {
       const result = await signInWithGoogle();
       if (result.status === 'active') {
         pushToast({
-          title: `Welcome to NEUVO HQ, ${result.profile?.displayName ?? 'Colleague'}`,
-          description: 'Live Neuvo Haus Firebase session active.',
+          title: `Welcome to NEUVO HQ, ${result.profile?.displayName ?? 'Admin'}`,
+          description: 'Verified live Neuvo Haus session active.',
           variant: 'success',
         });
-        navigate('/app/office');
+        navigate(redirectTarget, { replace: true });
       } else {
-        setErrorMsg(result.message ?? 'Your account is not authorized for Neuvo Haus.');
+        setErrorMsg(result.message ?? 'Your Gmail is not on the Neuvo Haus admin allowlist.');
       }
     } catch (err) {
       setErrorMsg(formatAuthError(err));
@@ -88,11 +101,11 @@ export function LoginPage() {
       const result = await signInWithEmail(email, password);
       if (result.status === 'active') {
         pushToast({
-          title: `Welcome back, ${result.profile?.displayName ?? 'Colleague'}`,
+          title: `Welcome back, ${result.profile?.displayName ?? 'Admin'}`,
           description: 'Signed in to Neuvo Haus HQ.',
           variant: 'success',
         });
-        navigate('/app/office');
+        navigate(redirectTarget, { replace: true });
       } else {
         setErrorMsg(result.message ?? 'Unable to activate session.');
       }
@@ -142,14 +155,14 @@ export function LoginPage() {
             <BrandLogo />
           </Link>
           <p className="text-xs text-[#777C78] dark:text-[#9EA39E] mt-2">
-            Neuvo Haus · Internal Digital Workplace
+            Neuvo Haus · Private Headquarters Access
           </p>
         </div>
 
         <Card className="p-6 space-y-5">
           <div className="flex items-center gap-2 text-xs text-[#23865B] bg-[#23865B]/10 border border-[#23865B]/25 rounded-lg px-3 py-2">
             <ShieldCheck className="w-4 h-4 shrink-0" />
-            <span>Neuvo Haus Firebase Authentication · Invite-Only Access</span>
+            <span>Verified Admin Wall · Niloy, Kenil, Shivam &amp; Aatmaja</span>
           </div>
 
           {(errorMsg || statusBanner) && (
@@ -194,14 +207,14 @@ export function LoginPage() {
               ) : (
                 <div className="space-y-3">
                   <div>
-                    <label className="text-xs font-medium block mb-1.5">Neuvo Haus email</label>
+                    <label className="text-xs font-medium block mb-1.5">Approved personal Gmail</label>
                     <input
                       type="email"
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       className="w-full text-sm px-3 py-2 rounded-lg border border-[#E5E2DC] dark:border-[#2D302D] bg-[#FAF8F4] dark:bg-[#141514] focus:outline-none focus:border-[#982D35]"
-                      placeholder="name@neuvohaus.com"
+                      placeholder="you@gmail.com"
                     />
                   </div>
                   <Button type="submit" className="w-full" disabled={busy}>
@@ -224,9 +237,9 @@ export function LoginPage() {
           ) : (
             <>
               <div>
-                <h1 className="text-lg font-semibold">Sign in to NEUVO HQ</h1>
+                <h1 className="text-lg font-semibold">Verify identity to enter NEUVO HQ</h1>
                 <p className="text-xs text-[#777C78] dark:text-[#9EA39E] mt-1">
-                  Sign in with your approved Neuvo Haus Google account or work email.
+                  Sign in with your approved personal Gmail using Google or your password.
                 </p>
               </div>
 
@@ -253,39 +266,13 @@ export function LoginPage() {
 
               <form onSubmit={handleEmailSignIn} className="space-y-3.5">
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-xs font-medium">Work email</label>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEmail('dniloy585@gmail.com');
-                          setErrorMsg(null);
-                        }}
-                        className="text-[11px] px-2 py-0.5 rounded border border-[#E5E2DC] dark:border-[#2D302D] bg-[#FAF8F4] dark:bg-[#141514] hover:border-[#982D35]/60 text-[#252827] dark:text-[#F2F1ED] cursor-pointer"
-                        title="Pre-fill Niloy's owner email"
-                      >
-                        Niloy
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEmail('shivam@neuvohaus.com');
-                          setErrorMsg(null);
-                        }}
-                        className="text-[11px] px-2 py-0.5 rounded border border-[#E5E2DC] dark:border-[#2D302D] bg-[#FAF8F4] dark:bg-[#141514] hover:border-[#982D35]/60 text-[#252827] dark:text-[#F2F1ED] cursor-pointer"
-                        title="Pre-fill Shivam's work email"
-                      >
-                        Shivam
-                      </button>
-                    </div>
-                  </div>
+                  <label className="text-xs font-medium block">Approved personal Gmail</label>
                   <input
                     type="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@neuvohaus.com"
+                    placeholder="you@gmail.com"
                     className="w-full text-sm px-3 py-2 rounded-lg border border-[#E5E2DC] dark:border-[#2D302D] bg-[#FAF8F4] dark:bg-[#141514] focus:outline-none focus:border-[#982D35]"
                   />
                 </div>
@@ -313,44 +300,16 @@ export function LoginPage() {
                   />
                 </div>
                 <Button type="submit" className="w-full" disabled={busy}>
-                  {busy ? 'Verifying...' : 'Sign In to NEUVO HQ'} <ArrowRight className="w-4 h-4" />
+                  <Lock className="w-4 h-4" />
+                  {busy ? 'Verifying...' : 'Verify & Enter NEUVO HQ'}
                 </Button>
               </form>
-
-              <div className="pt-4 border-t border-[#E5E2DC] dark:border-[#2D302D] space-y-2.5">
-                <p className="text-[11px] font-medium text-[#777C78] dark:text-[#9EA39E]">
-                  Offline Studio Preview (Local Browser Mode)
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  {employees.slice(0, 2).map((emp) => (
-                    <button
-                      key={emp.id}
-                      type="button"
-                      onClick={() => {
-                        loginDemo(emp.id);
-                        navigate('/app/office');
-                      }}
-                      className="flex items-center gap-2 px-2.5 py-2 rounded-lg border border-[#E5E2DC] dark:border-[#2D302D] bg-[#FAF8F4] dark:bg-[#161816] hover:border-[#982D35]/60 text-left transition-colors cursor-pointer"
-                    >
-                      <Avatar
-                        src={emp.avatarUrl}
-                        alt={emp.name}
-                        initials={emp.initials}
-                        color={emp.avatarColor}
-                        status={emp.status}
-                        size="xs"
-                      />
-                      <span className="text-xs font-medium truncate">{emp.name}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
             </>
           )}
         </Card>
 
         <p className="text-center text-xs text-[#777C78] dark:text-[#9EA39E]">
-          Invited by a Neuvo Haus administrator?{' '}
+          First time setting a password for your approved Gmail?{' '}
           <Link
             to="/signup"
             className="text-[#982D35] dark:text-[#F5DADC] font-medium hover:underline"
@@ -364,12 +323,21 @@ export function LoginPage() {
 }
 
 export function SignupPage() {
+  const navigate = useNavigate();
+  const { authReady, isFirebaseSession } = useFirebase();
+
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (authReady && isFirebaseSession) {
+      navigate('/app/office', { replace: true });
+    }
+  }, [authReady, isFirebaseSession, navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -398,7 +366,7 @@ export function SignupPage() {
             <BrandLogo />
           </Link>
           <p className="text-xs text-[#777C78] dark:text-[#9EA39E] mt-2">
-            Neuvo Haus · Invite-Only Account Activation
+            Neuvo Haus · Invite-Only Admin Activation
           </p>
         </div>
 
@@ -406,8 +374,8 @@ export function SignupPage() {
           <div className="flex items-start gap-2 text-xs text-[#777C78] dark:text-[#9EA39E] bg-[#FAF8F4] dark:bg-[#141514] border border-[#E5E2DC] dark:border-[#2D302D] rounded-lg px-3 py-2.5">
             <Lock className="w-4 h-4 text-[#982D35] shrink-0 mt-0.5" />
             <span>
-              NEUVO HQ is an internal workspace exclusively for Neuvo Haus. Your email must first be
-              pre-approved in the admin allowlist before activation succeeds.
+              NEUVO HQ is strictly reserved for Neuvo Haus admins (Niloy, Kenil, Shivam, and
+              Aatmaja). Your personal Gmail must be approved in Administration before activation.
             </span>
           </div>
 
@@ -436,60 +404,36 @@ export function SignupPage() {
           ) : (
             <>
               <div>
-                <h1 className="text-lg font-semibold">Activate your Neuvo Haus seat</h1>
+                <h1 className="text-lg font-semibold">Set your personal NEUVO HQ password</h1>
                 <p className="text-xs text-[#777C78] dark:text-[#9EA39E] mt-1">
-                  Use your approved email and choose a personal password to activate your account.
+                  Enter your approved personal Gmail and choose a password (or use Google Sign-In
+                  directly on the sign-in screen).
                 </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-[#777C78] dark:text-[#9EA39E]">Quick fill seat:</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setName('Niloy Das');
-                    setEmail('dniloy585@gmail.com');
-                    setErrorMsg(null);
-                  }}
-                  className="px-2.5 py-1 rounded-md border border-[#E5E2DC] dark:border-[#2D302D] bg-[#FAF8F4] dark:bg-[#141514] hover:border-[#982D35]/60 text-[#252827] dark:text-[#F2F1ED] cursor-pointer"
-                >
-                  Niloy (Owner)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setName('Shivam');
-                    setEmail('shivam@neuvohaus.com');
-                    setErrorMsg(null);
-                  }}
-                  className="px-2.5 py-1 rounded-md border border-[#E5E2DC] dark:border-[#2D302D] bg-[#FAF8F4] dark:bg-[#141514] hover:border-[#982D35]/60 text-[#252827] dark:text-[#F2F1ED] cursor-pointer"
-                >
-                  Shivam (Dev Lead)
-                </button>
               </div>
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div>
-                  <label className="text-xs font-medium block mb-1.5">Full name</label>
+                  <label className="text-xs font-medium block mb-1.5">Your name</label>
                   <input
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Aarav Mehta"
+                    placeholder="e.g. Shivam"
                     className="w-full text-sm px-3 py-2 rounded-lg border border-[#E5E2DC] dark:border-[#2D302D] bg-[#FAF8F4] dark:bg-[#141514] focus:outline-none focus:border-[#982D35]"
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium block mb-1.5">Invited work email</label>
+                  <label className="text-xs font-medium block mb-1.5">Approved personal Gmail</label>
                   <input
                     type="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@neuvohaus.com"
+                    placeholder="you@gmail.com"
                     className="w-full text-sm px-3 py-2 rounded-lg border border-[#E5E2DC] dark:border-[#2D302D] bg-[#FAF8F4] dark:bg-[#141514] focus:outline-none focus:border-[#982D35]"
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-medium block mb-1.5">Password</label>
+                  <label className="text-xs font-medium block mb-1.5">Choose a password</label>
                   <input
                     type="password"
                     required
@@ -501,7 +445,7 @@ export function SignupPage() {
                   />
                 </div>
                 <Button type="submit" className="w-full" disabled={busy}>
-                  {busy ? 'Creating Account...' : 'Create Account & Verify Email'}{' '}
+                  {busy ? 'Creating Account...' : 'Create Password & Verify Gmail'}{' '}
                   <ArrowRight className="w-4 h-4" />
                 </Button>
               </form>

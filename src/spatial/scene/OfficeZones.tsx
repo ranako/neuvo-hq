@@ -137,23 +137,30 @@ function PrivateGlassCabin({
   const isEastFacing = slot.doorSide === 'east';
   const frontX = isEastFacing ? w / 2 : -w / 2;
 
+  const ownerIsOnline = Boolean(owner && owner.status !== 'offline');
+
   const plaqueTex = useMemo(
     () =>
       createSignageTexture(
         room.name,
-        owner ? `${owner.title} · ${owner.workMode === 'remote' ? 'Remote' : 'Studio'}` : 'Private Suite',
+        owner
+          ? ownerIsOnline
+            ? `${owner.title} · Online`
+            : `${owner.title} · Offline`
+          : 'Private Suite · Offline',
         {
           bg: isDark ? '#1A1C1A' : '#1F201F',
           fg: '#F5F5F2',
-          accent:
-            room.entryPolicy === 'dnd' || room.locked
-              ? SPATIAL_PALETTE.neuvoRed
-              : room.entryPolicy === 'open'
-              ? '#23865B'
-              : '#D99A35',
+          accent: !ownerIsOnline
+            ? '#777C78'
+            : room.entryPolicy === 'dnd' || room.locked
+            ? SPATIAL_PALETTE.neuvoRed
+            : room.entryPolicy === 'open'
+            ? '#23865B'
+            : '#D99A35',
         }
       ),
-    [room.name, room.entryPolicy, room.locked, owner, isDark]
+    [room.name, room.entryPolicy, room.locked, owner, ownerIsOnline, isDark]
   );
 
   useEffect(() => {
@@ -162,7 +169,7 @@ function PrivateGlassCabin({
     };
   }, [plaqueTex]);
 
-  const doorOpen = room.entryPolicy === 'open' && !room.locked;
+  const doorOpen = ownerIsOnline && room.entryPolicy === 'open' && !room.locked;
 
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
@@ -191,24 +198,20 @@ function PrivateGlassCabin({
   });
 
   const trimColor = isDark ? '#151615' : SPATIAL_PALETTE.darkMullion;
-  const accentStripColor =
-    room.entryPolicy === 'dnd' || room.locked
-      ? SPATIAL_PALETTE.neuvoRed
-      : room.entryPolicy === 'open'
-      ? '#23865B'
-      : '#C89132';
+  const accentStripColor = !ownerIsOnline
+    ? '#777C78'
+    : room.entryPolicy === 'dnd' || room.locked
+    ? SPATIAL_PALETTE.neuvoRed
+    : room.entryPolicy === 'open'
+    ? '#23865B'
+    : '#C89132';
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
     onSelect(room.id);
   };
 
-  const ownerIsPresent =
-    owner &&
-    (room.occupantIds.includes(owner.id) ||
-      owner.status === 'in_office' ||
-      owner.status === 'busy' ||
-      owner.status === 'remote');
+  const ownerIsPresent = ownerIsOnline;
 
   return (
     <group

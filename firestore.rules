@@ -207,16 +207,25 @@ service cloud.firestore {
           'email', 'role', 'departmentId', 'jobTitle', 'invitedBy', 'status', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'email', 'role', 'departmentId', 'jobTitle', 'invitedBy', 'status', 'createdAt', 'updatedAt'
+          'email', 'inviteeName', 'role', 'departmentId', 'jobTitle', 'assignedCabinId', 'invitedBy', 'status', 'createdAt', 'updatedAt'
         ])
         && isValidEmail(data.email)
+        && (!('inviteeName' in data) || isValidOptionalString(data.inviteeName, 100))
         && isValidRole(data.role)
         && isValidId(data.departmentId)
         && isValidString(data.jobTitle, 1, 120)
+        && (!('assignedCabinId' in data) || isValidOptionalId(data.assignedCabinId))
         && isValidId(data.invitedBy)
         && data.status in ['pending', 'accepted', 'revoked']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isOwnerCurrentlyOnline(ownerUid) {
+      return isValidId(ownerUid)
+        && exists(/databases/$(database)/documents/presenceFallback/$(ownerUid))
+        && get(/databases/$(database)/documents/presenceFallback/$(ownerUid)).data.status != 'offline'
+        && get(/databases/$(database)/documents/presenceFallback/$(ownerUid)).data.updatedAt > request.time - duration.value(90, 's');
     }
 
     function isValidDepartment(data) {
@@ -723,12 +732,25 @@ service cloud.firestore {
         && isValidRoom(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        // Server-enforced online-owner gate: nobody may enter another member's private cabin while its owner is offline
+        && (
+          !(
+            existing().type == 'cabin'
+            && ('ownerId' in existing())
+            && existing().ownerId is string
+            && existing().ownerId != request.auth.uid
+            && (request.auth.uid in incoming().occupantIds)
+            && !(request.auth.uid in existing().occupantIds)
+          )
+          || isOwnerCurrentlyOnline(existing().ownerId)
+        )
         && (
           // Tier 1: Owner/Admin full room configuration
           isAdminOrOwner()
           // Tier 2: Cabin owner updates their own cabin access policy or occupancy
           || (
-            existing().ownerId == request.auth.uid
+            ('ownerId' in existing())
+            && existing().ownerId == request.auth.uid
             && incoming().ownerId == existing().ownerId
             && incoming().diff(existing()).affectedKeys().hasOnly(['accessPolicy', 'occupantIds', 'updatedAt'])
           )
@@ -898,6 +920,7 @@ service cloud.firestore {
         && incoming().senderId == request.auth.uid
         && incoming().status == 'pending'
         && exists(/databases/$(database)/documents/rooms/$(incoming().roomId))
+        && isOwnerCurrentlyOnline(incoming().receiverId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -934,7 +957,10 @@ service cloud.firestore {
     match /conversations/{conversationId} {
       allow get: if isValidId(conversationId)
         && isActiveEmployee()
-        && (request.auth.uid in existing().participantIds);
+        && (
+          (request.auth.uid in existing().participantIds)
+          || conversationId == 'team_neuvo_haus'
+        );
 
       allow list: if isActiveEmployee()
         && (request.auth.uid in resource.data.participantIds);
@@ -954,19 +980,29 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().type == existing().type
         && incoming().updatedAt == request.time
-        && (request.auth.uid in existing().participantIds)
         && (
           // Action: Update last message preview
           (
-            incoming().participantIds == existing().participantIds
+            (request.auth.uid in existing().participantIds)
+            && incoming().participantIds == existing().participantIds
             && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastMessageAt', 'updatedAt'])
           )
           // Action: Group conversation title/member management by creator or admin
           || (
-            existing().type == 'group'
+            (request.auth.uid in existing().participantIds)
+            && existing().type == 'group'
             && (existing().createdBy == request.auth.uid || isAdminOrOwner())
             && (request.auth.uid in incoming().participantIds)
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'participantIds', 'updatedAt'])
+          )
+          // Action: Active member auto-joins the shared Neuvo Haus Team channel (add self only)
+          || (
+            conversationId == 'team_neuvo_haus'
+            && existing().type == 'group'
+            && (request.auth.uid in incoming().participantIds)
+            && incoming().participantIds.hasAll(existing().participantIds)
+            && incoming().participantIds.size() <= existing().participantIds.size() + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['participantIds', 'updatedAt'])
           )
         );
 

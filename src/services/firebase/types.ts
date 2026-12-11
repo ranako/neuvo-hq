@@ -103,9 +103,11 @@ export interface DirectoryProfileDoc {
 export interface EmployeeInviteDoc {
   id: string;
   email: string;
+  inviteeName?: string;
   role: NeuvoRole;
   departmentId: string;
   jobTitle: string;
+  assignedCabinId?: string | null;
   invitedBy: string;
   status: 'pending' | 'accepted' | 'revoked';
   createdAt: Timestamp;

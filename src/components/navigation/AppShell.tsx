@@ -35,6 +35,7 @@ import { SpatialHUD } from '../spatial/SpatialHUD';
 import { ContextualOverlayHost } from '../spatial/ContextualOverlayHost';
 import { RoomCallCoordinator } from '../calls/RoomCallCoordinator';
 import { KnockSimulationBar } from '../notifications/KnockSimulationBar';
+import { OfficeChatDrawer } from '../chat/OfficeChatDrawer';
 
 const VirtualHQCanvas = lazy(() => import('../../spatial/VirtualHQCanvas'));
 
@@ -95,15 +96,11 @@ export function AppShell() {
   const navigate = useNavigate();
 
   const {
-    organizations,
-    currentOrganizationId,
-    setOrganization,
     departments,
     activeDepartmentFilter,
     setActiveDepartmentFilter,
     employees,
     currentUserId,
-    switchDemoUser,
     setUserPresence,
     notifications,
     markAllNotificationsRead,
@@ -114,13 +111,12 @@ export function AppShell() {
     rooms,
     setSelectedRoomId,
     setFloor,
-    backendMode,
     pushToast,
     expireStaleKnocks,
   } = useAppStore();
 
   const { spaceDimension, setSpaceDimension, openOverlay, closeOverlay } = useSpatialStore();
-  const { isFirebaseSession, userRole, needsWorkspaceBootstrap, bootstrapWorkspace } = useFirebase();
+  const { userRole, needsWorkspaceBootstrap, bootstrapWorkspace } = useFirebase();
 
   const [bootstrapping, setBootstrapping] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -333,66 +329,44 @@ export function AppShell() {
           </div>
         </nav>
 
-        {!collapsed &&
-          (backendMode === 'firebase' ? (
-            <div className="p-3.5 border-t border-[#E5E2DC] dark:border-[#2D302D] bg-[#F3F1EC]/60 dark:bg-[#141514]/60 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-medium text-[#23865B]">
-                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Neuvo Haus Live</span>
-              </div>
-              <p className="text-[11px] text-[#777C78] dark:text-[#9EA39E]">
-                Role:{' '}
-                <span className="font-mono uppercase font-semibold text-[#191919] dark:text-[#F2F1ED]">
-                  {userRole ?? 'member'}
-                </span>
-              </p>
-              {needsWorkspaceBootstrap && (
-                <button
-                  type="button"
-                  disabled={bootstrapping}
-                  onClick={async () => {
-                    setBootstrapping(true);
-                    try {
-                      await bootstrapWorkspace();
-                      pushToast({
-                        title: 'Neuvo Haus floor plan initialized',
-                        variant: 'success',
-                      });
-                    } catch {
-                      pushToast({ title: 'Bootstrap failed', variant: 'danger' });
-                    } finally {
-                      setBootstrapping(false);
-                    }
-                  }}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-[#982D35] text-white hover:bg-[#7F242B] cursor-pointer"
-                >
-                  <Sparkles className="w-3 h-3" />
-                  {bootstrapping ? 'Setting up...' : 'Initialize Studio Rooms'}
-                </button>
-              )}
+        {!collapsed && (
+          <div className="p-3.5 border-t border-[#E5E2DC] dark:border-[#2D302D] bg-[#F3F1EC]/60 dark:bg-[#141514]/60 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-medium text-[#23865B]">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Neuvo Haus Live</span>
             </div>
-          ) : (
-            <div className="p-3.5 border-t border-[#E5E2DC] dark:border-[#2D302D] bg-[#F3F1EC]/60 dark:bg-[#141514]/60">
-              <label
-                htmlFor="demo-seat-switcher"
-                className="text-xs font-medium text-[#777C78] dark:text-[#9EA39E] block mb-1.5"
+            <p className="text-[11px] text-[#777C78] dark:text-[#9EA39E]">
+              Role:{' '}
+              <span className="font-mono uppercase font-semibold text-[#191919] dark:text-[#F2F1ED]">
+                {userRole ?? 'administrator'}
+              </span>
+            </p>
+            {needsWorkspaceBootstrap && (
+              <button
+                type="button"
+                disabled={bootstrapping}
+                onClick={async () => {
+                  setBootstrapping(true);
+                  try {
+                    await bootstrapWorkspace();
+                    pushToast({
+                      title: 'Neuvo Haus floor plan initialized',
+                      variant: 'success',
+                    });
+                  } catch {
+                    pushToast({ title: 'Bootstrap failed', variant: 'danger' });
+                  } finally {
+                    setBootstrapping(false);
+                  }
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-[#982D35] text-white hover:bg-[#7F242B] cursor-pointer"
               >
-                Local preview seat
-              </label>
-              <select
-                id="demo-seat-switcher"
-                value={currentUserId}
-                onChange={(e) => switchDemoUser(e.target.value)}
-                className="w-full text-xs rounded-lg border border-[#E5E2DC] dark:border-[#2D302D] bg-white dark:bg-[#1B1D1B] px-2.5 py-2 text-[#191919] dark:text-[#F2F1ED]"
-              >
-                {employees.map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.name} — {e.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ))}
+                <Sparkles className="w-3 h-3" />
+                {bootstrapping ? 'Setting up...' : 'Initialize Studio Rooms'}
+              </button>
+            )}
+          </div>
+        )}
       </aside>
 
       {/* Main Column */}
@@ -408,24 +382,9 @@ export function AppShell() {
               <Menu className="w-5 h-5" />
             </button>
 
-            {isFirebaseSession ? (
-              <div className="text-xs font-semibold bg-[#F3F1EC] dark:bg-[#141514] border border-[#E5E2DC] dark:border-[#2D302D] rounded-lg px-3 py-1.5 text-[#191919] dark:text-[#F2F1ED] truncate">
-                Neuvo Haus · Main Studio HQ
-              </div>
-            ) : (
-              <select
-                value={currentOrganizationId}
-                onChange={(e) => setOrganization(e.target.value)}
-                aria-label="Select company and office"
-                className="text-xs font-semibold bg-[#F3F1EC] dark:bg-[#141514] border border-[#E5E2DC] dark:border-[#2D302D] rounded-lg px-3 py-1.5 text-[#191919] dark:text-[#F2F1ED] focus:outline-none focus:border-[#982D35] max-w-[240px] truncate"
-              >
-                {organizations.map((org) => (
-                  <option key={org.id} value={org.id}>
-                    {org.name} · {org.officeName}
-                  </option>
-                ))}
-              </select>
-            )}
+            <div className="text-xs font-semibold bg-[#F3F1EC] dark:bg-[#141514] border border-[#E5E2DC] dark:border-[#2D302D] rounded-lg px-3 py-1.5 text-[#191919] dark:text-[#F2F1ED] truncate">
+              Neuvo Haus · Main Studio HQ
+            </div>
           </div>
 
           {/* Global Search */}
@@ -753,24 +712,9 @@ export function AppShell() {
                 <Shield className="w-4 h-4" /> Administration
               </NavLink>
             </nav>
-            <div className="p-3.5 border-t border-[#E5E2DC] dark:border-[#2D302D]">
-              <label className="text-xs font-medium text-[#777C78] block mb-1.5">
-                Demo perspective
-              </label>
-              <select
-                value={currentUserId}
-                onChange={(e) => {
-                  switchDemoUser(e.target.value);
-                  setMobileMenuOpen(false);
-                }}
-                className="w-full text-xs rounded-lg border border-[#E5E2DC] dark:border-[#2D302D] bg-[#F3F1EC] dark:bg-[#141514] px-2.5 py-2"
-              >
-                {employees.map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.name}
-                  </option>
-                ))}
-              </select>
+            <div className="p-3.5 border-t border-[#E5E2DC] dark:border-[#2D302D] text-xs text-[#23865B] flex items-center gap-2">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Neuvo Haus Verified Session</span>
             </div>
           </div>
           <div className="flex-1 bg-black/40" onClick={() => setMobileMenuOpen(false)} />
@@ -781,6 +725,7 @@ export function AppShell() {
       )}
 
       <RoomCallCoordinator />
+      <OfficeChatDrawer />
       <KnockSimulationBar />
     </>
   );

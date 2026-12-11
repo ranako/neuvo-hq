@@ -5,6 +5,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -12,11 +13,11 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
   auth,
-  BOOTSTRAPPED_OWNER_EMAIL,
   db,
   handleFirestoreError,
   OperationType,
@@ -27,7 +28,6 @@ import {
   AccessPolicy,
   CabinDoc,
   clampString,
-  emailToInviteId,
   OfficeFloorDoc,
   RoomDoc,
   RoomKind,
@@ -335,42 +335,133 @@ export async function bootstrapNeuvoHausOffice(): Promise<{ alreadySeeded: boole
     });
   }
 
-  // Pre-approve core leadership seats (Shivam & Niloy work emails) so they can activate with their own passwords
-  const isOwnerActor =
-    (auth.currentUser?.email?.trim().toLowerCase() ?? '') === BOOTSTRAPPED_OWNER_EMAIL;
-  const leadershipRole = isOwnerActor ? 'administrator' : 'manager';
-  const defaultInvites = [
-    {
-      email: 'shivam@neuvohaus.com',
-      role: leadershipRole,
-      departmentId: 'dept_dev',
-      jobTitle: 'Development Lead',
-    },
-    {
-      email: 'niloy@neuvohaus.com',
-      role: leadershipRole,
-      departmentId: 'dept_mgmt',
-      jobTitle: 'Founder / Creative Lead',
-    },
-  ];
-  for (const inv of defaultInvites) {
-    const invId = emailToInviteId(inv.email);
-    batch.set(doc(db, 'employeeInvites', invId), {
-      email: inv.email,
-      role: inv.role,
-      departmentId: inv.departmentId,
-      jobTitle: inv.jobTitle,
-      invitedBy: sanitizeId(uid),
-      status: 'pending',
-      createdAt: nowTs,
-      updatedAt: nowTs,
-    });
-  }
-
   try {
     await batch.commit();
     return { alreadySeeded: false };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'workspaceConfig/neuvo_haus');
+  }
+}
+
+/**
+ * Syncs existing Firestore rooms to the 4-admin Neuvo Haus layout
+ * (Niloy, Kenil, Shivam, Aatmaja) and removes legacy Paras/Hriday cabins.
+ */
+export async function syncFourAdminOfficeLayout(): Promise<{ updated: number; removed: number }> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Authentication required.');
+
+  const batch = writeBatch(db);
+  const nowTs = serverTimestamp();
+  let removed = 0;
+
+  for (const legacyId of ['room_cabin_paras', 'room_cabin_hriday']) {
+    const legacyRef = doc(db, 'rooms', legacyId);
+    const snap = await getDoc(legacyRef);
+    if (snap.exists()) {
+      batch.delete(legacyRef);
+      removed += 1;
+    }
+  }
+
+  let updated = 0;
+  for (const room of INITIAL_ROOMS) {
+    const rId = sanitizeId(room.id);
+    const roomRef = doc(db, 'rooms', rId);
+    const existing = await getDoc(roomRef);
+    if (!existing.exists()) {
+      const isOwnerCabin = rId === 'room_cabin_niloy';
+      batch.set(roomRef, {
+        name: clampString(room.name, 100),
+        type: room.type,
+        floorId: room.floor === 2 ? 'floor_2' : 'floor_1',
+        floor: room.floor,
+        departmentId: room.departmentId ? sanitizeId(room.departmentId) : null,
+        description: clampString(room.description, 400),
+        capacity: room.capacity,
+        ownerId: isOwnerCabin ? sanitizeId(uid) : null,
+        accessPolicy: room.entryPolicy,
+        occupantIds: isOwnerCabin ? [sanitizeId(uid)] : [],
+        isActive: true,
+        x: room.x,
+        y: room.y,
+        width: room.width,
+        height: room.height,
+        doorSide: room.doorSide,
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      });
+      updated += 1;
+    } else if (rId === 'room_creative_wing') {
+      batch.update(roomRef, {
+        x: room.x,
+        y: room.y,
+        width: room.width,
+        height: room.height,
+        updatedAt: nowTs,
+      });
+      updated += 1;
+    }
+  }
+
+  try {
+    await batch.commit();
+    return { updated, removed };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'rooms');
+  }
+}
+
+/**
+ * Claims ownership of an admin's assigned cabin upon login and seats them inside.
+ */
+export async function claimAssignedCabinOnLogin(
+  cabinId: string,
+  uid: string
+): Promise<void> {
+  const safeCabinId = sanitizeId(cabinId);
+  const safeUid = sanitizeId(uid);
+  const roomRef = doc(db, 'rooms', safeCabinId);
+  const snap = await getDoc(roomRef);
+  if (!snap.exists()) return;
+
+  const data = snap.data() as RoomDoc;
+  const needsOwnerClaim =
+    !data.ownerId || data.ownerId.startsWith('emp_') || data.ownerId === safeUid;
+
+  const patch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (needsOwnerClaim) {
+    patch.ownerId = safeUid;
+    patch.occupantIds = arrayUnion(safeUid);
+  }
+
+  await updateDoc(roomRef, patch);
+}
+
+/**
+ * Removes the departing user from all occupied rooms on logout so the floor plan clears immediately.
+ */
+export async function vacateRoomsOnLogout(uid: string): Promise<void> {
+  const safeUid = sanitizeId(uid);
+  try {
+    const q = query(
+      collection(db, 'rooms'),
+      where('occupantIds', 'array-contains', safeUid),
+      limit(20)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => {
+      batch.update(d.ref, {
+        occupantIds: arrayRemove(safeUid),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    await batch.commit();
+  } catch {
+    // Non-fatal cleanup during logout
   }
 }

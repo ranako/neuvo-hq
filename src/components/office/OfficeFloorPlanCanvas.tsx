@@ -737,10 +737,13 @@ export function OfficeFloorPlanCanvas({
           openDelta = -1.18; // swings inward (right)
         }
 
+        const ownerOnlineForDoor = Boolean(owner && owner.status !== 'offline');
         const isOpenState =
-          room.entryPolicy === 'open' ||
-          (isSelected && !room.locked && room.entryPolicy !== 'dnd') ||
-          room.occupantIds.length > 1;
+          room.type === 'cabin' && !ownerOnlineForDoor
+            ? false
+            : room.entryPolicy === 'open' ||
+              (isSelected && !room.locked && room.entryPolicy !== 'dnd') ||
+              room.occupantIds.length > 1;
 
         const doorLeaf = new PIXI.Graphics();
         doorLeaf.position.set(doorX, doorY);
@@ -820,8 +823,13 @@ export function OfficeFloorPlanCanvas({
           ? 'Knock'
           : 'Open';
 
+      const cabinOwnerOnline = Boolean(owner && owner.status !== 'offline');
       const subStr =
-        room.type === 'conference' || room.type === 'meeting'
+        room.type === 'cabin'
+          ? cabinOwnerOnline
+            ? `Online · ${policyShort}`
+            : 'Offline · Locked'
+          : room.type === 'conference' || room.type === 'meeting'
           ? `${room.occupantIds.length}/${room.capacity} seats · ${
               room.occupantIds.length > 0 ? 'In use' : 'Available'
             }`
@@ -834,7 +842,13 @@ export function OfficeFloorPlanCanvas({
         new PIXI.TextStyle({
           fontFamily: 'Geist, sans-serif',
           fontSize: 10,
-          fill: room.type === 'conference' && room.occupantIds.length > 0 ? '#982D35' : palette.textSecondary,
+          fontWeight: room.type === 'cabin' && cabinOwnerOnline ? '600' : '400',
+          fill:
+            room.type === 'cabin' && cabinOwnerOnline
+              ? '#23865B'
+              : room.type === 'conference' && room.occupantIds.length > 0
+              ? '#982D35'
+              : palette.textSecondary,
         })
       );
       subText.position.set(14, 29);
