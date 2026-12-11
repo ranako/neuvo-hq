@@ -7,6 +7,7 @@ import { useSpatialStore, SpatialOverlayType } from '../../stores/useSpatialStor
 import {
   CABIN_SLOTS,
   CabinSlotConfig,
+  getOrderedCabinRooms,
   STATIC_STATIONS,
 } from '../config/worldLayout';
 import {
@@ -539,10 +540,7 @@ export function OfficeZones({ isDark, isSoftwareGl }: OfficeZonesProps) {
     confSignTex,
   ]);
 
-  const cabinRooms = useMemo(
-    () => rooms.filter((r) => r.type === 'cabin').slice(0, CABIN_SLOTS.length),
-    [rooms]
-  );
+  const cabinRooms = useMemo(() => getOrderedCabinRooms(rooms), [rooms]);
 
   const now = Date.now();
   const trimColor = isDark ? '#151615' : SPATIAL_PALETTE.darkMullion;
@@ -1066,12 +1064,15 @@ export function OfficeZones({ isDark, isSoftwareGl }: OfficeZonesProps) {
       ))}
 
       {/* =====================================================================
-          8. FIVE PRIVATE GLASS EMPLOYEE CABINS (Bound Live to Store / Firestore)
+          8. FOUR PRIVATE GLASS ADMIN CABINS (Niloy, Shivam, Kenil, Aatmaja)
       ===================================================================== */}
       {cabinRooms.map((room, idx) => {
         const slot = CABIN_SLOTS[idx];
         if (!slot) return null;
-        const owner = room.ownerId ? employees.find((e) => e.id === room.ownerId) ?? null : null;
+        const owner =
+          (room.ownerId ? employees.find((e) => e.id === room.ownerId) : null) ??
+          employees.find((e) => e.assignedCabinId === room.id) ??
+          null;
         const hasPendingKnock = knocks.some(
           (k) => k.roomId === room.id && k.status === 'pending' && k.expiresAt > now
         );

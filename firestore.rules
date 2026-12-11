@@ -340,7 +340,7 @@ service cloud.firestore {
         && data.type in ['direct', 'group']
         && (!('title' in data) || isValidOptionalString(data.title, 120))
         && isValidIdList(data.participantIds, 50)
-        && data.participantIds.size() >= 2
+        && (data.participantIds.size() >= 2 || (data.type == 'group' && data.participantIds.size() >= 1))
         && (!('lastMessage' in data) || isValidOptionalString(data.lastMessage, 500))
         && (!('lastMessageAt' in data) || data.lastMessageAt == null || data.lastMessageAt is timestamp)
         && isValidId(data.createdBy)
@@ -535,7 +535,7 @@ service cloud.firestore {
     // --- users/{userId} (PII Isolated: Only self or Owner/Administrator) ---
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerified() && (isOwnerOfDoc(userId) || isAdminOrOwner());
-      allow list: if isAdminOrOwner() && resource.data.uid is string;
+      allow list: if isAdminOrOwner() && request.query.limit <= 100;
 
       allow create: if isValidId(userId)
         && isVerified()
@@ -597,7 +597,7 @@ service cloud.firestore {
     // --- directory/{userId} (Non-PII Active Employee Directory) ---
     match /directory/{userId} {
       allow get: if isValidId(userId) && isActiveEmployee();
-      allow list: if isActiveEmployee() && resource.data.isActive is bool;
+      allow list: if isActiveEmployee() && request.query.limit <= 100;
 
       allow create: if isValidId(userId)
         && isVerified()
@@ -650,7 +650,7 @@ service cloud.firestore {
           isAdminOrOwner()
           || (request.auth.token.email is string && inviteId == emailToInviteId(request.auth.token.email))
         );
-      allow list: if isAdminOrOwner() && resource.data.status in ['pending', 'accepted', 'revoked'];
+      allow list: if isAdminOrOwner() && request.query.limit <= 100;
 
       allow create: if isValidId(inviteId)
         && isAdminOrOwner()
@@ -690,7 +690,7 @@ service cloud.firestore {
     // --- departments/{departmentId} ---
     match /departments/{departmentId} {
       allow get: if isValidId(departmentId) && isActiveEmployee();
-      allow list: if isActiveEmployee() && resource.data.name is string;
+      allow list: if isActiveEmployee() && request.query.limit <= 100;
 
       allow create: if isValidId(departmentId)
         && isAdminOrOwner()
@@ -717,7 +717,7 @@ service cloud.firestore {
     // --- officeFloors/{floorId} ---
     match /officeFloors/{floorId} {
       allow get: if isValidId(floorId) && isActiveEmployee();
-      allow list: if isActiveEmployee() && resource.data.sortOrder is number;
+      allow list: if isActiveEmployee() && request.query.limit <= 100;
 
       allow create: if isValidId(floorId)
         && isAdminOrOwner()
@@ -737,7 +737,7 @@ service cloud.firestore {
     // --- rooms/{roomId} ---
     match /rooms/{roomId} {
       allow get: if isValidId(roomId) && isActiveEmployee();
-      allow list: if isActiveEmployee() && resource.data.isActive is bool;
+      allow list: if isActiveEmployee() && request.query.limit <= 100;
 
       allow create: if isValidId(roomId)
         && isAdminOrOwner()
@@ -810,7 +810,7 @@ service cloud.firestore {
       // --- rooms/{roomId}/rtcPeers/{peerUid} ---
       match /rtcPeers/{peerUid} {
         allow get: if isValidId(roomId) && isValidId(peerUid) && isRoomCallMember();
-        allow list: if isValidId(roomId) && isRoomCallMember() && resource.data.uid is string;
+        allow list: if isValidId(roomId) && isRoomCallMember() && request.query.limit <= 100;
 
         allow create: if isValidId(roomId)
           && isValidId(peerUid)
@@ -866,7 +866,7 @@ service cloud.firestore {
       // --- rooms/{roomId}/callChat/{messageId} ---
       match /callChat/{messageId} {
         allow get: if isValidId(roomId) && isValidId(messageId) && isRoomCallMember();
-        allow list: if isValidId(roomId) && isRoomCallMember() && resource.data.senderId is string;
+        allow list: if isValidId(roomId) && isRoomCallMember() && request.query.limit <= 100;
 
         allow create: if isValidId(roomId)
           && isValidId(messageId)
@@ -887,7 +887,7 @@ service cloud.firestore {
     // --- cabins/{cabinId} ---
     match /cabins/{cabinId} {
       allow get: if isValidId(cabinId) && isActiveEmployee();
-      allow list: if isActiveEmployee() && resource.data.isActive is bool;
+      allow list: if isActiveEmployee() && request.query.limit <= 100;
 
       allow create: if isValidId(cabinId)
         && isAdminOrOwner()
@@ -976,8 +976,8 @@ service cloud.firestore {
       allow get: if isValidId(conversationId)
         && isActiveEmployee()
         && (
-          (request.auth.uid in existing().participantIds)
-          || conversationId == 'team_neuvo_haus'
+          conversationId == 'team_neuvo_haus'
+          || (resource != null && (request.auth.uid in existing().participantIds))
         );
 
       allow list: if isActiveEmployee()
@@ -1034,7 +1034,7 @@ service cloud.firestore {
         }
 
         allow get: if isValidId(conversationId) && isValidId(messageId) && isActiveEmployee() && isConversationParticipant();
-        allow list: if isValidId(conversationId) && isActiveEmployee() && isConversationParticipant() && resource.data.senderId is string;
+        allow list: if isValidId(conversationId) && isActiveEmployee() && isConversationParticipant() && request.query.limit <= 100;
 
         allow create: if isValidId(conversationId)
           && isValidId(messageId)
@@ -1076,10 +1076,10 @@ service cloud.firestore {
     // --- projects/{projectId} & tasks/discussions subcollections ---
     match /projects/{projectId} {
       function canReadProjectData(projData) {
-        return (request.auth.uid in projData.memberIds)
+        return isAdminOrOwner()
+          || (request.auth.uid in projData.memberIds)
           || projData.ownerId == request.auth.uid
-          || isDepartmentManager(projData.departmentId)
-          || isAdminOrOwner();
+          || isDepartmentManager(projData.departmentId);
       }
 
       allow get: if isValidId(projectId) && isActiveEmployee() && canReadProjectData(existing());
@@ -1138,7 +1138,7 @@ service cloud.firestore {
         }
 
         allow get: if isValidId(projectId) && isValidId(taskId) && isActiveEmployee() && isProjectAccessible();
-        allow list: if isValidId(projectId) && isActiveEmployee() && isProjectAccessible() && resource.data.status is string;
+        allow list: if isValidId(projectId) && isActiveEmployee() && isProjectAccessible() && request.query.limit <= 100;
 
         allow create: if isValidId(projectId)
           && isValidId(taskId)
@@ -1188,7 +1188,7 @@ service cloud.firestore {
         }
 
         allow get: if isValidId(projectId) && isValidId(discussionId) && isActiveEmployee() && isDiscussionMember();
-        allow list: if isValidId(projectId) && isActiveEmployee() && isDiscussionMember() && resource.data.authorId is string;
+        allow list: if isValidId(projectId) && isActiveEmployee() && isDiscussionMember() && request.query.limit <= 100;
 
         allow create: if isValidId(projectId)
           && isValidId(discussionId)
@@ -1218,7 +1218,7 @@ service cloud.firestore {
     // --- meetings/{meetingId} ---
     match /meetings/{meetingId} {
       allow get: if isValidId(meetingId) && isActiveEmployee();
-      allow list: if isActiveEmployee() && resource.data.status in ['scheduled', 'live', 'completed', 'cancelled'];
+      allow list: if isActiveEmployee() && request.query.limit <= 100;
 
       allow create: if isValidId(meetingId)
         && isActiveEmployee()
@@ -1272,7 +1272,7 @@ service cloud.firestore {
     // --- announcements/{announcementId} ---
     match /announcements/{announcementId} {
       allow get: if isValidId(announcementId) && isActiveEmployee();
-      allow list: if isActiveEmployee() && resource.data.priority in ['normal', 'important', 'urgent'];
+      allow list: if isActiveEmployee() && request.query.limit <= 100;
 
       allow create: if isValidId(announcementId)
         && isAdminOrOwner()
@@ -1305,7 +1305,7 @@ service cloud.firestore {
     // --- knowledgeArticles/{articleId} (Knowledge Hub) ---
     match /knowledgeArticles/{articleId} {
       allow get: if isValidId(articleId) && isActiveEmployee();
-      allow list: if isActiveEmployee() && resource.data.category is string;
+      allow list: if isActiveEmployee() && request.query.limit <= 100;
 
       allow create: if isValidId(articleId)
         && isManagerOrAbove()
@@ -1366,7 +1366,7 @@ service cloud.firestore {
     // --- auditLogs/{logId} (Append-Only; Readable strictly by Owner) ---
     match /auditLogs/{logId} {
       allow get: if isValidId(logId) && isOwnerRole();
-      allow list: if isOwnerRole() && resource.data.action is string;
+      allow list: if isOwnerRole() && request.query.limit <= 100;
 
       allow create: if isValidId(logId)
         && isActiveEmployee()
@@ -1380,7 +1380,7 @@ service cloud.firestore {
     // --- workspaceConfig/{configId} ---
     match /workspaceConfig/{configId} {
       allow get: if isValidId(configId) && isActiveEmployee();
-      allow list: if isActiveEmployee() && resource.data.orgName is string;
+      allow list: if isActiveEmployee() && request.query.limit <= 100;
 
       allow create, update: if isValidId(configId)
         && isAdminOrOwner()
@@ -1393,7 +1393,7 @@ service cloud.firestore {
     // --- presenceFallback/{userId} ---
     match /presenceFallback/{userId} {
       allow get: if isValidId(userId) && isActiveEmployee();
-      allow list: if isActiveEmployee() && resource.data.status is string;
+      allow list: if isActiveEmployee() && request.query.limit <= 100;
 
       allow create, update: if isValidId(userId)
         && isActiveEmployee()

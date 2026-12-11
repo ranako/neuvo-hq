@@ -17,7 +17,7 @@ export const EMPLOYEE_AVATARS = {
   emp_niloy: '/src/assets/images/avatar_niloy_1796944134601.jpg',
   emp_shivam: '/src/assets/images/avatar_shivam_1796944133905.jpg',
   emp_kenil: '/src/assets/images/avatar_kenil_1796944136373.jpg',
-  emp_aatmaja: '',
+  emp_aatmaja: '/src/assets/images/avatar_aatmaja_1796993115940.jpg',
 } as const;
 
 export interface CoreAdminSeatConfig {
@@ -88,6 +88,7 @@ export const CORE_ADMIN_SEATS: CoreAdminSeatConfig[] = [
     role: 'administrator',
     studioEmail: 'aatmaja@neuvohaus.com',
     avatarColor: '#6B5876',
+    avatarUrl: EMPLOYEE_AVATARS.emp_aatmaja,
   },
 ];
 
@@ -199,7 +200,7 @@ export const INITIAL_EMPLOYEES: Employee[] = [
   {
     id: 'emp_aatmaja',
     name: 'Aatmaja',
-    email: 'Pending Gmail invite',
+    email: 'aatmaja@neuvohaus.com',
     title: 'Creative & Design Admin',
     departmentId: 'dept_creative',
     role: 'admin',
@@ -208,6 +209,7 @@ export const INITIAL_EMPLOYEES: Employee[] = [
     assignedCabinId: 'room_cabin_aatmaja',
     initials: 'AA',
     avatarColor: '#6B5876',
+    avatarUrl: EMPLOYEE_AVATARS.emp_aatmaja,
     bio: 'Directing creative identity, studio craft, and architectural experience.',
     location: 'Neuvo Haus Studio',
     timezone: 'IST (UTC+5:30)',

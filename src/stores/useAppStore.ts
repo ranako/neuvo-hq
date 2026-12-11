@@ -413,15 +413,21 @@ export const useAppStore = create<AppState>()(
       enterRoomDirect: (roomId, employeeId) => {
         const room = get().rooms.find((r) => r.id === roomId);
         if (!room) return;
-        if (room.type === 'cabin' && room.ownerId && room.ownerId !== employeeId) {
-          const owner = get().employees.find((e) => e.id === room.ownerId);
-          if (!owner || owner.status === 'offline') {
-            get().pushToast({
-              title: `${owner?.name ?? 'Cabin owner'} is currently offline`,
-              description: `You can enter or knock on ${room.name} once they come online.`,
-              variant: 'warning',
-            });
-            return;
+        if (room.type === 'cabin') {
+          const owner =
+            (room.ownerId ? get().employees.find((e) => e.id === room.ownerId) : null) ??
+            get().employees.find((e) => e.assignedCabinId === room.id) ??
+            null;
+          const resolvedOwnerId = owner?.id ?? room.ownerId;
+          if (resolvedOwnerId !== employeeId) {
+            if (!owner || owner.status === 'offline') {
+              get().pushToast({
+                title: `${owner?.name ?? 'Cabin owner'} is currently offline`,
+                description: `You can enter or knock on ${room.name} once they come online.`,
+                variant: 'warning',
+              });
+              return;
+            }
           }
         }
         if (get().backendMode === 'firebase' && employeeId === get().currentUserId) {
@@ -548,13 +554,19 @@ export const useAppStore = create<AppState>()(
         const state = get();
         const room = state.rooms.find((r) => r.id === roomId);
         const requester = state.employees.find((e) => e.id === state.currentUserId);
-        if (!room || !requester || !room.ownerId) {
+        const targetOwner =
+          (room?.ownerId ? state.employees.find((e) => e.id === room.ownerId) : null) ??
+          (room?.type === 'cabin'
+            ? state.employees.find((e) => e.assignedCabinId === room.id)
+            : null) ??
+          null;
+        const resolvedOwnerId = targetOwner?.id ?? room?.ownerId ?? null;
+        if (!room || !requester || !resolvedOwnerId) {
           return { ok: false, reason: 'Room has no assigned owner to knock on.' };
         }
-        if (room.ownerId === requester.id) {
+        if (resolvedOwnerId === requester.id) {
           return { ok: false, reason: 'This is your own cabin.' };
         }
-        const targetOwner = state.employees.find((e) => e.id === room.ownerId);
         if (!targetOwner || targetOwner.status === 'offline') {
           get().pushToast({
             title: `${targetOwner?.name ?? 'Cabin owner'} is offline`,
@@ -582,12 +594,10 @@ export const useAppStore = create<AppState>()(
           return { ok: false, reason: 'You already have a pending knock request for this cabin.' };
         }
 
-        const owner = state.employees.find((e) => e.id === room.ownerId);
-
         if (state.backendMode === 'firebase') {
           void fb
             .sendKnockRequest({
-              receiverId: room.ownerId,
+              receiverId: resolvedOwnerId,
               roomId,
               roomName: room.name,
               senderName: requester.name,
@@ -602,7 +612,7 @@ export const useAppStore = create<AppState>()(
             });
           get().pushToast({
             title: `Knocked on ${room.name}`,
-            description: `Waiting for ${owner?.name ?? 'owner'} to respond (30s timeout).`,
+            description: `Waiting for ${targetOwner.name} to respond (30s timeout).`,
             variant: 'default',
           });
           return { ok: true };
@@ -612,7 +622,7 @@ export const useAppStore = create<AppState>()(
         const knock: KnockRequest = {
           id: uid('knock'),
           requesterId: requester.id,
-          targetOwnerId: room.ownerId,
+          targetOwnerId: resolvedOwnerId,
           roomId,
           status: 'pending',
           createdAt: now,
@@ -622,7 +632,7 @@ export const useAppStore = create<AppState>()(
 
         const notif: AppNotification = {
           id: uid('notif'),
-          userId: room.ownerId,
+          userId: resolvedOwnerId,
           type: 'knock_request',
           title: `${requester.name} is requesting to enter your cabin.`,
           body: note?.trim()
@@ -642,7 +652,7 @@ export const useAppStore = create<AppState>()(
 
         get().pushToast({
           title: `Knocked on ${room.name}`,
-          description: `Waiting for ${owner?.name ?? 'owner'} to respond (30s timeout).`,
+          description: `Waiting for ${targetOwner.name} to respond (30s timeout).`,
           variant: 'default',
         });
 

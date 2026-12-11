@@ -164,10 +164,23 @@ export async function ensureTeamConversationJoined(): Promise<string> {
     const snap = await getDoc(convRef);
     const nowTs = serverTimestamp();
     if (!snap.exists()) {
+      const memberSet = new Set<string>([safeMe]);
+      try {
+        const dirSnap = await getDocs(query(collection(db, 'directory'), limit(50)));
+        dirSnap.docs.forEach((d) => {
+          const data = d.data();
+          if (data.isActive !== false && typeof data.uid === 'string') {
+            memberSet.add(sanitizeId(data.uid));
+          }
+        });
+      } catch {
+        // Fallback to self-only creation when directory is empty
+      }
+
       await setDoc(convRef, {
         type: 'group',
         title: 'Neuvo Haus Team',
-        participantIds: [safeMe],
+        participantIds: Array.from(memberSet).slice(0, 50),
         lastMessage: 'Welcome to the live Neuvo Haus team channel.',
         lastMessageAt: nowTs,
         createdBy: safeMe,

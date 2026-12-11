@@ -4,6 +4,7 @@ import { useAppStore } from '../../stores/useAppStore';
 import { useSpatialStore } from '../../stores/useSpatialStore';
 import {
   CABIN_SLOTS,
+  getOrderedCabinRooms,
   STATIC_STATIONS,
   WORLD_BOUNDS,
 } from '../../spatial/config/worldLayout';
@@ -22,6 +23,7 @@ function worldToMap(wx: number, wz: number): { x: number; y: number } {
 
 export function SpatialMiniMap() {
   const rooms = useAppStore((s) => s.rooms);
+  const employees = useAppStore((s) => s.employees);
   const minimapOpen = useSpatialStore((s) => s.minimapOpen);
   const setMinimapOpen = useSpatialStore((s) => s.setMinimapOpen);
   const playerPosition = useSpatialStore((s) => s.playerPosition);
@@ -30,7 +32,7 @@ export function SpatialMiniMap() {
 
   if (!minimapOpen) return null;
 
-  const cabinRooms = rooms.filter((r) => r.type === 'cabin').slice(0, CABIN_SLOTS.length);
+  const cabinRooms = getOrderedCabinRooms(rooms);
   const playerDot = worldToMap(playerPosition[0], playerPosition[2]);
 
   return (
@@ -145,23 +147,29 @@ export function SpatialMiniMap() {
             if (!slot) return null;
             const pt = worldToMap(slot.center[0], slot.center[2]);
             const shortName = cabin.name.replace("'s Cabin", '').split(' ')[0];
-            const policyDot =
-              cabin.entryPolicy === 'dnd' || cabin.locked
-                ? 'bg-[#982D35]'
-                : cabin.entryPolicy === 'open'
-                ? 'bg-[#23865B]'
-                : 'bg-[#D99A35]';
+            const owner =
+              (cabin.ownerId ? employees.find((e) => e.id === cabin.ownerId) : null) ??
+              employees.find((e) => e.assignedCabinId === cabin.id) ??
+              null;
+            const isOnline = Boolean(owner && owner.status !== 'offline');
+            const statusDot = !isOnline
+              ? 'bg-[#A0A0A0]'
+              : cabin.entryPolicy === 'dnd' || cabin.locked
+              ? 'bg-[#982D35]'
+              : cabin.entryPolicy === 'open'
+              ? 'bg-[#23865B]'
+              : 'bg-[#D99A35]';
 
             return (
               <button
                 key={cabin.id}
                 type="button"
                 onClick={() => requestTeleport(slot.standPoint, slot.standYaw)}
-                title={`Walk to ${cabin.name}`}
+                title={`Walk to ${cabin.name} (${isOnline ? 'Online' : 'Offline'})`}
                 style={{ left: pt.x, top: pt.y }}
                 className="absolute -translate-x-1/2 -translate-y-1/2 flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-medium bg-white/95 dark:bg-[#1E201E]/95 text-[#191919] dark:text-[#F5F5F2] border border-[#D4D1C9] dark:border-[#3A3D3A] hover:border-[#982D35] transition-colors cursor-pointer"
               >
-                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${policyDot}`} />
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDot}`} />
                 <span>{shortName}</span>
               </button>
             );

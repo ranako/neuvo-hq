@@ -32,7 +32,13 @@ import {
 } from './types';
 
 export const PRESENCE_HEARTBEAT_MS = 20_000;
-export const PRESENCE_STALE_MS = 45_000;
+export const PRESENCE_STALE_MS = 90_000;
+
+// Calibrated offset between Firestore server clock and this device's local clock
+// (prevents laptops with slightly fast/slow clocks from wrongly marking live colleagues offline)
+let serverClockOffsetMs = 0;
+let hasServerClockCalibration = false;
+const liveSnapshotSeenAt: Record<string, number> = {};
 
 let activePresenceState: {
   status: RealtimePresenceStatus;
@@ -50,7 +56,7 @@ export function isRealtimeDbConfigured(): boolean {
 
 /**
  * Determines whether a colleague's presence record represents an actively online session.
- * Automatically treats stale heartbeats (>45s old) as offline so crashed tabs never stay "Online".
+ * Compensates for local-vs-server clock skew and treats heartbeats >90s old as offline.
  */
 export function isPresenceRecordOnline(
   record: PresenceRecord | undefined,
@@ -60,7 +66,17 @@ export function isPresenceRecordOnline(
   if (record.status === 'offline' || record.connectionState === 'offline') return false;
   if (rtdb && record.connectionState === 'online') return true;
   if (!record.lastChanged) return false;
-  return now - record.lastChanged <= PRESENCE_STALE_MS;
+
+  // If this session directly observed a live Firestore update for this user within the window, they are online
+  const seenAt = liveSnapshotSeenAt[record.uid];
+  if (seenAt && now - seenAt <= PRESENCE_STALE_MS) {
+    return true;
+  }
+
+  // Otherwise compare against server-calibrated time (or generous tolerance before calibration arrives)
+  const effectiveNow = hasServerClockCalibration ? now + serverClockOffsetMs : now;
+  const ageMs = effectiveNow - record.lastChanged;
+  return ageMs <= PRESENCE_STALE_MS;
 }
 
 async function writeFirestorePresenceHeartbeat(
@@ -135,17 +151,24 @@ export function startPresenceTracking(options?: {
     roomId: options?.roomId ? sanitizeId(options.roomId) : null,
   };
 
-  const pushHeartbeat = () => {
+  let retryTimerId: number | null = null;
+
+  const pushHeartbeat = (allowRetry = false) => {
     if (!auth.currentUser || auth.currentUser.uid !== uid) return;
     if (activePresenceState.status === 'offline') return;
-    void writeFirestorePresenceHeartbeat(safeUid, activePresenceState).catch(() => {});
+    void writeFirestorePresenceHeartbeat(safeUid, activePresenceState).catch((err) => {
+      console.warn('Presence heartbeat write failed:', err);
+      if (allowRetry) {
+        retryTimerId = window.setTimeout(() => pushHeartbeat(false), 2_500);
+      }
+    });
   };
 
-  // Immediate online publish
-  pushHeartbeat();
+  // Immediate online publish (with single retry if user profile just finished committing)
+  pushHeartbeat(true);
 
   // Keep presence alive every 20s so other connected screens & Firestore rules know user is live
-  const heartbeatId = window.setInterval(pushHeartbeat, PRESENCE_HEARTBEAT_MS);
+  const heartbeatId = window.setInterval(() => pushHeartbeat(false), PRESENCE_HEARTBEAT_MS);
 
   // Refresh immediately when tab regains visibility
   const handleVisibility = () => {
@@ -192,6 +215,7 @@ export function startPresenceTracking(options?: {
   }
 
   return () => {
+    if (retryTimerId !== null) window.clearTimeout(retryTimerId);
     window.clearInterval(heartbeatId);
     document.removeEventListener('visibilitychange', handleVisibility);
     window.removeEventListener('pagehide', handlePageHide);
@@ -255,20 +279,46 @@ export function subscribeAllPresence(
 
   const path = 'presenceFallback';
   const q = query(collection(db, path), limit(100));
+  let initialSnapshotHandled = false;
+  const lastSeenTimestamps: Record<string, number> = {};
+
   return onSnapshot(
     q,
     (snap) => {
+      const myUid = auth.currentUser?.uid ? sanitizeId(auth.currentUser.uid) : null;
+      const now = Date.now();
       const map: Record<string, PresenceRecord> = {};
+
       snap.docs.forEach((d) => {
         const raw = d.data();
+        const serverTs = raw.updatedAt ? tsToMillis(raw.updatedAt) : now;
+
+        // Calibrate local-vs-server clock offset using our own confirmed server write
+        if (myUid && d.id === myUid && raw.updatedAt && !d.metadata.hasPendingWrites) {
+          serverClockOffsetMs = serverTs - now;
+          hasServerClockCalibration = true;
+        }
+
+        // Whenever a user's heartbeat advances while we're connected, mark them freshly observed live
+        const prevTs = lastSeenTimestamps[d.id];
+        if (raw.status !== 'offline' && initialSnapshotHandled && prevTs !== serverTs) {
+          liveSnapshotSeenAt[d.id] = now;
+        }
+        if (raw.status === 'offline') {
+          delete liveSnapshotSeenAt[d.id];
+        }
+        lastSeenTimestamps[d.id] = serverTs;
+
         map[d.id] = {
-          uid: raw.uid,
+          uid: raw.uid || d.id,
           status: raw.status,
           location: raw.location,
           roomId: raw.roomId ?? null,
-          lastChanged: tsToMillis(raw.updatedAt),
+          lastChanged: serverTs,
         };
       });
+
+      initialSnapshotHandled = true;
       onData(map);
     },
     (error) => {

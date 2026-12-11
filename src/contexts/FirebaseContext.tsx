@@ -3,6 +3,7 @@ import { User as FirebaseUser } from 'firebase/auth';
 import {
   AnnouncementDoc,
   bootstrapNeuvoHausOffice,
+  claimAssignedCabinOnLogin,
   ConversationDoc,
   DepartmentDoc,
   DirectoryProfileDoc,
@@ -50,6 +51,7 @@ import {
   UserRole,
 } from '../types';
 import { getInitials } from '../utils/helpers';
+import { CORE_ADMIN_SEATS } from '../data/mockData';
 
 export type AuthGateStatus =
   | 'loading'
@@ -158,6 +160,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       const isMe = d.uid === profile.uid;
       const rec = pMap[d.uid];
       const workMode = d.workMode === 'remote' ? 'remote' : 'in_office';
+      const seatFallback = CORE_ADMIN_SEATS.find(
+        (s) => s.cabinId === d.assignedCabinId
+      );
       return {
         id: d.uid,
         name: d.displayName || 'Neuvo Member',
@@ -169,8 +174,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         workMode,
         assignedCabinId: d.assignedCabinId ?? null,
         initials: getInitials(d.displayName || 'NM'),
-        avatarColor: colorForUid(d.uid),
-        avatarUrl: d.photoURL || undefined,
+        avatarColor: seatFallback?.avatarColor ?? colorForUid(d.uid),
+        avatarUrl: d.photoURL || seatFallback?.avatarUrl || undefined,
         bio: d.bio || 'Member of Neuvo Haus HQ.',
         location: d.location || 'Neuvo Haus Studio',
         timezone: d.timezone || 'IST (UTC+5:30)',
@@ -386,9 +391,47 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       })
     );
 
+    let autoBootstrapAttempted = false;
+    let fourAdminSyncAttempted = false;
+    let cabinClaimAttempted = false;
+
     unsubs.push(
       subscribeRooms((docs: RoomDoc[]) => {
         setRoomsLoadedCount(docs.length);
+
+        // On a brand-new empty Firestore project, automatically bootstrap the 4-admin office once for Owners
+        if (docs.length === 0 && isAdminOrOwner && !autoBootstrapAttempted) {
+          autoBootstrapAttempted = true;
+          void bootstrapNeuvoHausOffice().catch((err) => {
+            console.warn('Auto workspace bootstrap skipped:', err);
+          });
+          return;
+        }
+
+        // Ensure Aatmaja's Cabin & 4-admin layout exist in Firestore even on workspaces seeded earlier
+        if (
+          docs.length > 0 &&
+          isAdminOrOwner &&
+          !fourAdminSyncAttempted &&
+          !docs.some((r) => r.id === 'room_cabin_aatmaja')
+        ) {
+          fourAdminSyncAttempted = true;
+          void syncFourAdminOfficeLayout().catch((err) => {
+            console.warn('Auto 4-admin layout sync skipped:', err);
+          });
+        }
+
+        // Automatically bind the signed-in admin's assigned cabin to their live Firebase UID
+        if (userProfile.assignedCabinId && !cabinClaimAttempted) {
+          const myCabin = docs.find((r) => r.id === userProfile.assignedCabinId);
+          if (myCabin) {
+            cabinClaimAttempted = true;
+            if (myCabin.ownerId !== uid || !(myCabin.occupantIds ?? []).includes(uid)) {
+              void claimAssignedCabinOnLogin(userProfile.assignedCabinId, uid).catch(() => {});
+            }
+          }
+        }
+
         const mapped: OfficeRoom[] = docs.map((r) => ({
           id: r.id,
           name: r.name,

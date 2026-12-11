@@ -429,7 +429,10 @@ export function OfficeFloorPlanCanvas({
 
       container.alpha = isDimmed ? 0.36 : 1;
 
-      const owner = room.ownerId ? employees.find((e) => e.id === room.ownerId) : null;
+      const owner =
+        (room.ownerId ? employees.find((e) => e.id === room.ownerId) : null) ??
+        (room.type === 'cabin' ? employees.find((e) => e.assignedCabinId === room.id) : null) ??
+        null;
       const dept = room.departmentId
         ? departments.find((d) => d.id === room.departmentId)
         : null;

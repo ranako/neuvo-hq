@@ -309,10 +309,37 @@ export async function bootstrapNeuvoHausOffice(): Promise<{ alreadySeeded: boole
     updatedAt: nowTs,
   });
 
+  // Match any already-active admins (e.g. Niloy, Shivam) to their assigned cabins
+  const cabinOwnerByRoomId: Record<string, string> = {};
+  try {
+    const dirSnap = await getDocs(query(collection(db, 'directory'), limit(50)));
+    dirSnap.docs.forEach((d) => {
+      const data = d.data();
+      if (data.assignedCabinId && typeof data.uid === 'string') {
+        cabinOwnerByRoomId[sanitizeId(String(data.assignedCabinId))] = sanitizeId(data.uid);
+      }
+    });
+  } catch {
+    // fallback to current user's profile below
+  }
+
+  try {
+    const selfSnap = await getDoc(doc(db, 'users', sanitizeId(uid)));
+    if (selfSnap.exists()) {
+      const selfCabin = selfSnap.data().assignedCabinId;
+      if (selfCabin) {
+        cabinOwnerByRoomId[sanitizeId(String(selfCabin))] = sanitizeId(uid);
+      }
+    }
+  } catch {
+    // ignore
+  }
+
   // Initial Studio Rooms (preserving 2D coordinates & adding 3D-ready metadata)
   for (const room of INITIAL_ROOMS) {
     const rId = sanitizeId(room.id);
-    const isOwnerCabin = rId === 'room_cabin_niloy';
+    const matchedOwnerUid = cabinOwnerByRoomId[rId] ?? null;
+    const isActorCabin = matchedOwnerUid === sanitizeId(uid);
     batch.set(doc(db, 'rooms', rId), {
       name: clampString(room.name, 100),
       type: room.type,
@@ -321,9 +348,9 @@ export async function bootstrapNeuvoHausOffice(): Promise<{ alreadySeeded: boole
       departmentId: room.departmentId ? sanitizeId(room.departmentId) : null,
       description: clampString(room.description, 400),
       capacity: room.capacity,
-      ownerId: isOwnerCabin ? sanitizeId(uid) : null,
+      ownerId: matchedOwnerUid,
       accessPolicy: room.entryPolicy,
-      occupantIds: isOwnerCabin ? [sanitizeId(uid)] : [],
+      occupantIds: isActorCabin ? [sanitizeId(uid)] : [],
       isActive: true,
       x: room.x,
       y: room.y,
@@ -426,18 +453,15 @@ export async function claimAssignedCabinOnLogin(
   if (!snap.exists()) return;
 
   const data = snap.data() as RoomDoc;
-  const needsOwnerClaim =
-    !data.ownerId || data.ownerId.startsWith('emp_') || data.ownerId === safeUid;
+  const alreadyOwner = data.ownerId === safeUid;
+  const alreadySeated = Array.isArray(data.occupantIds) && data.occupantIds.includes(safeUid);
+  if (alreadyOwner && alreadySeated) return;
 
-  const patch: Record<string, unknown> = {
+  await updateDoc(roomRef, {
+    ownerId: safeUid,
+    occupantIds: arrayUnion(safeUid),
     updatedAt: serverTimestamp(),
-  };
-  if (needsOwnerClaim) {
-    patch.ownerId = safeUid;
-    patch.occupantIds = arrayUnion(safeUid);
-  }
-
-  await updateDoc(roomRef, patch);
+  });
 }
 
 /**

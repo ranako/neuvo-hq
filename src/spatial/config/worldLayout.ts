@@ -19,9 +19,17 @@ export interface CabinSlotConfig {
 }
 
 /**
- * 5 architectural glass-walled private cabins flanking the West and East wings.
- * Dynamically bound to `rooms.filter((r) => r.type === 'cabin')` from live store/Firestore.
+ * 4 symmetrical architectural glass-walled private cabins flanking the West and East wings:
+ * - West Wing: Niloy's Cabin, Shivam's Cabin
+ * - East Wing: Kenil's Cabin, Aatmaja's Cabin (next to Creative Studio)
  */
+export const CABIN_SLOT_ORDER = [
+  'room_cabin_niloy',
+  'room_cabin_shivam',
+  'room_cabin_kenil',
+  'room_cabin_aatmaja',
+] as const;
+
 export const CABIN_SLOTS: CabinSlotConfig[] = [
   {
     slotIndex: 0,
@@ -41,14 +49,6 @@ export const CABIN_SLOTS: CabinSlotConfig[] = [
   },
   {
     slotIndex: 2,
-    center: [-16.6, 0, 8.0],
-    size: [5.6, 5.2],
-    doorSide: 'east',
-    standPoint: [-12.5, 0, 8.0],
-    standYaw: Math.PI / 2,
-  },
-  {
-    slotIndex: 3,
     center: [16.6, 0, -5.2],
     size: [5.6, 5.2],
     doorSide: 'west',
@@ -56,7 +56,7 @@ export const CABIN_SLOTS: CabinSlotConfig[] = [
     standYaw: -Math.PI / 2,
   },
   {
-    slotIndex: 4,
+    slotIndex: 3,
     center: [16.6, 0, 1.4],
     size: [5.6, 5.2],
     doorSide: 'west',
@@ -64,6 +64,21 @@ export const CABIN_SLOTS: CabinSlotConfig[] = [
     standYaw: -Math.PI / 2,
   },
 ];
+
+export function getOrderedCabinRooms(rooms: OfficeRoom[]): OfficeRoom[] {
+  const cabins = rooms.filter((r) => r.type === 'cabin');
+  const orderMap = new Map<string, number>(
+    CABIN_SLOT_ORDER.map((id, idx) => [id, idx])
+  );
+  return [...cabins]
+    .sort((a, b) => {
+      const ia = orderMap.get(a.id) ?? 99;
+      const ib = orderMap.get(b.id) ?? 99;
+      if (ia !== ib) return ia - ib;
+      return a.name.localeCompare(b.name);
+    })
+    .slice(0, CABIN_SLOTS.length);
+}
 
 export interface WorldZoneDef {
   id: string;
@@ -251,7 +266,7 @@ export function buildSpatialInteractables(rooms: OfficeRoom[]): SpatialInteracta
     radius: st.radius,
   }));
 
-  const cabinRooms = rooms.filter((r) => r.type === 'cabin').slice(0, CABIN_SLOTS.length);
+  const cabinRooms = getOrderedCabinRooms(rooms);
   cabinRooms.forEach((cabin, idx) => {
     const slot = CABIN_SLOTS[idx];
     if (!slot) return;
@@ -280,7 +295,7 @@ export function resolveZoneAtPosition(
   z: number,
   rooms: OfficeRoom[]
 ): { name: string; subtitle: string } {
-  const cabinRooms = rooms.filter((r) => r.type === 'cabin').slice(0, CABIN_SLOTS.length);
+  const cabinRooms = getOrderedCabinRooms(rooms);
   for (let i = 0; i < cabinRooms.length; i++) {
     const slot = CABIN_SLOTS[i];
     const [cx, , cz] = slot.center;
@@ -309,7 +324,7 @@ export function getCabinTeleportTarget(
   roomId: string,
   rooms: OfficeRoom[]
 ): { position: [number, number, number]; yaw: number } | null {
-  const cabinRooms = rooms.filter((r) => r.type === 'cabin').slice(0, CABIN_SLOTS.length);
+  const cabinRooms = getOrderedCabinRooms(rooms);
   const idx = cabinRooms.findIndex((r) => r.id === roomId);
   if (idx >= 0 && CABIN_SLOTS[idx]) {
     return {

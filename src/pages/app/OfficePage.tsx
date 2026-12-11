@@ -229,7 +229,11 @@ export function OfficePage() {
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3.5">
               {listRooms.map((room) => {
-                const owner = employees.find((e) => e.id === room.ownerId);
+                const owner =
+                  employees.find((e) => e.id === room.ownerId) ??
+                  (room.type === 'cabin'
+                    ? employees.find((e) => e.assignedCabinId === room.id)
+                    : undefined);
                 const policyMeta = ENTRY_POLICY_META[room.entryPolicy];
                 const isSelected = selectedRoomId === room.id;
                 const isMatch = highlightedRoomIds.includes(room.id);

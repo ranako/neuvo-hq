@@ -22,6 +22,7 @@ import { roomRtcManager } from '../../services/rtc/roomRtcManager';
 import { Avatar, Button, PresenceLabel } from '../ui';
 import { ENTRY_POLICY_META, ROOM_TYPE_LABEL } from '../../utils/helpers';
 import { EntryPolicy } from '../../types';
+import { CORE_ADMIN_SEATS } from '../../data/mockData';
 
 export function CabinDetailDrawer() {
   const navigate = useNavigate();
@@ -62,8 +63,23 @@ export function CabinDetailDrawer() {
   const room = selectedRoomId ? rooms.find((r) => r.id === selectedRoomId) : null;
 
   if (!room) {
-    const onlineCount = employees.filter((e) => e.status !== 'offline').length;
-    const offlineCount = employees.length - onlineCount;
+    const adminRoster = CORE_ADMIN_SEATS.map((seat) => {
+      const liveEmp =
+        employees.find((e) => e.assignedCabinId === seat.cabinId) ??
+        employees.find(
+          (e) =>
+            e.email?.toLowerCase() === seat.studioEmail ||
+            (seat.defaultEmail && e.email?.toLowerCase() === seat.defaultEmail)
+        ) ??
+        null;
+      const cabin = rooms.find((r) => r.id === seat.cabinId) ?? null;
+      return { seat, liveEmp, cabin };
+    });
+
+    const onlineCount = adminRoster.filter(
+      (item) => item.liveEmp && item.liveEmp.status !== 'offline'
+    ).length;
+    const offlineCount = adminRoster.length - onlineCount;
     const liveMeetings = meetings.filter((m) => m.status === 'live');
 
     return (
@@ -90,11 +106,11 @@ export function CabinDetailDrawer() {
               Admin Cabins
             </p>
             <div className="divide-y divide-[#E5E2DC] dark:divide-[#2D302D]">
-              {employees.map((emp) => {
-                const cabin = rooms.find((r) => r.id === emp.assignedCabinId);
+              {adminRoster.map(({ seat, liveEmp, cabin }) => {
+                const status = liveEmp?.status ?? 'offline';
                 return (
                   <button
-                    key={emp.id}
+                    key={seat.id}
                     type="button"
                     onClick={() => {
                       if (cabin) {
@@ -106,21 +122,23 @@ export function CabinDetailDrawer() {
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <Avatar
-                        initials={emp.initials}
-                        src={emp.avatarUrl}
-                        alt={emp.name}
-                        color={emp.avatarColor}
-                        status={emp.status}
+                        initials={liveEmp?.initials ?? seat.initials}
+                        src={liveEmp?.avatarUrl || seat.avatarUrl}
+                        alt={liveEmp?.name ?? seat.name}
+                        color={liveEmp?.avatarColor ?? seat.avatarColor}
+                        status={status}
                         size="sm"
                       />
                       <div className="min-w-0">
-                        <p className="text-xs font-semibold truncate">{emp.name}</p>
+                        <p className="text-xs font-semibold truncate">
+                          {liveEmp?.name ?? seat.name}
+                        </p>
                         <p className="text-[11px] text-[#777C78] dark:text-[#9EA39E] truncate">
-                          {cabin?.name ?? emp.title}
+                          {cabin?.name ?? seat.cabinName}
                         </p>
                       </div>
                     </div>
-                    <PresenceLabel status={emp.status} />
+                    <PresenceLabel status={status} />
                   </button>
                 );
               })}
@@ -176,7 +194,15 @@ export function CabinDetailDrawer() {
     );
   }
 
-  const owner = room.ownerId ? employees.find((e) => e.id === room.ownerId) : null;
+  const owner =
+    (room.ownerId ? employees.find((e) => e.id === room.ownerId) : null) ??
+    (room.type === 'cabin' ? employees.find((e) => e.assignedCabinId === room.id) : null) ??
+    null;
+  const fallbackSeat =
+    room.type === 'cabin'
+      ? CORE_ADMIN_SEATS.find((s) => s.cabinId === room.id) ?? null
+      : null;
+  const ownerDisplayName = owner?.name ?? fallbackSeat?.name ?? 'Cabin owner';
   const dept = room.departmentId
     ? departments.find((d) => d.id === room.departmentId)
     : null;
@@ -184,7 +210,7 @@ export function CabinDetailDrawer() {
   const occupants = room.occupantIds
     .map((id) => employees.find((e) => e.id === id))
     .filter(Boolean);
-  const isOwner = room.ownerId === currentUserId;
+  const isOwner = owner?.id === currentUserId || room.ownerId === currentUserId;
   const isInside = room.occupantIds.includes(currentUserId);
   const ownerIsOnline = Boolean(owner && owner.status !== 'offline');
   const isOfflineLockedCabin =
@@ -294,21 +320,21 @@ export function CabinDetailDrawer() {
         )}
 
         {/* Cabin Owner Card */}
-        {owner && (
+        {(owner || fallbackSeat) && (
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-3 min-w-0">
                 <Avatar
-                  initials={owner.initials}
-                  src={owner.avatarUrl}
-                  alt={owner.name}
-                  color={owner.avatarColor}
-                  status={owner.status}
+                  initials={owner?.initials ?? fallbackSeat?.initials ?? 'NH'}
+                  src={owner?.avatarUrl || fallbackSeat?.avatarUrl}
+                  alt={ownerDisplayName}
+                  color={owner?.avatarColor ?? fallbackSeat?.avatarColor ?? '#982D35'}
+                  status={owner?.status ?? 'offline'}
                   size="md"
                 />
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-[#252827] dark:text-[#F2F1ED] truncate">
-                    {owner.name}{' '}
+                    {ownerDisplayName}{' '}
                     {isOwner && (
                       <span className="text-xs font-normal text-[#982D35] dark:text-[#F5DADC]">
                         (You)
@@ -316,14 +342,15 @@ export function CabinDetailDrawer() {
                     )}
                   </p>
                   <p className="text-xs text-[#777C78] dark:text-[#9EA39E] truncate">
-                    {owner.title} · {owner.workMode === 'remote' ? 'Remote' : 'In Studio'}
+                    {owner?.title ?? fallbackSeat?.jobTitle ?? 'Studio Admin'} ·{' '}
+                    {owner?.workMode === 'remote' ? 'Remote' : 'In Studio'}
                   </p>
                 </div>
               </div>
-              <PresenceLabel status={owner.status} />
+              <PresenceLabel status={owner?.status ?? 'offline'} />
             </div>
 
-            {!isOwner && (
+            {!isOwner && owner && (
               <div className="flex gap-2">
                 <Button
                   variant="outline"
@@ -346,12 +373,12 @@ export function CabinDetailDrawer() {
           <div className="p-3.5 rounded-lg border border-[#E5E2DC] dark:border-[#2D302D] bg-[#F3F1EC]/75 dark:bg-[#141514] space-y-1.5">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#252827] dark:text-[#F2F1ED]">
               <WifiOff className="w-3.5 h-3.5 text-[#777C78]" />
-              <span>{owner?.name ?? 'Cabin owner'} is currently offline</span>
+              <span>{ownerDisplayName} is currently offline</span>
             </div>
             <p className="text-xs text-[#777C78] dark:text-[#9EA39E] leading-relaxed">
               Knocking and cabin entry unlock automatically in real time as soon as{' '}
-              {owner?.name ?? 'the owner'} signs in and comes online. You can still leave them a
-              live chat message.
+              {ownerDisplayName} signs in and comes online.
+              {owner ? ' You can still leave them a live chat message.' : ''}
             </p>
           </div>
         )}
@@ -600,7 +627,7 @@ export function CabinDetailDrawer() {
           </>
         ) : isOfflineLockedCabin ? (
           <Button className="w-full" variant="outline" disabled>
-            <Lock className="w-4 h-4" /> {owner?.name ?? 'Owner'} is Offline
+            <Lock className="w-4 h-4" /> {ownerDisplayName} is Offline
           </Button>
         ) : room.entryPolicy === 'open' || room.type !== 'cabin' ? (
           <Button className="w-full" onClick={() => enterRoomDirect(room.id, currentUserId)}>
