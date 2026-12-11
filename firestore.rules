@@ -17,8 +17,23 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isProvisionedStudioAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'niloy@neuvohaus.com',
+          'kenil@neuvohaus.com',
+          'shivam@neuvohaus.com',
+          'aatmaja@neuvohaus.com'
+        ];
+    }
+
     function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && (
+          request.auth.token.email_verified == true
+          || isProvisionedStudioAdminEmail()
+        );
     }
 
     function incoming() {
@@ -67,11 +82,14 @@ service cloud.firestore {
       return policy in ['open', 'knock', 'private', 'dnd'];
     }
 
-    // Bootstrapped Owner (strictly requires verified email)
+    // Bootstrapped Owners (strictly requires verified email)
     function isBootstrappedOwner() {
       return isVerified()
         && request.auth.token.email is string
-        && request.auth.token.email.lower() == 'dniloy585@gmail.com';
+        && request.auth.token.email.lower() in [
+          'dniloy585@gmail.com',
+          'rshivam993909@gmail.com'
+        ];
     }
 
     function hasUserDoc() {
@@ -639,7 +657,7 @@ service cloud.firestore {
         && isValidEmployeeInvite(incoming())
         && inviteId == emailToInviteId(incoming().email)
         && incoming().invitedBy == request.auth.uid
-        && incoming().status == 'pending'
+        && (incoming().status == 'pending' || (isOwnerRole() && incoming().status == 'accepted'))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (isOwnerRole() || incoming().role in ['manager', 'employee']);

@@ -10,6 +10,10 @@ import { getDatabase, Database } from 'firebase/database';
 import firebaseConfig from '../firebase-applet-config.json';
 
 export const BOOTSTRAPPED_OWNER_EMAIL = 'dniloy585@gmail.com';
+export const BOOTSTRAPPED_OWNER_EMAILS = new Set([
+  'dniloy585@gmail.com',
+  'rshivam993909@gmail.com',
+]);
 export const ORGANIZATION_NAME = 'Neuvo Haus';
 export const WORKSPACE_CONFIG_DOC_ID = 'neuvo_haus';
 
@@ -21,8 +25,11 @@ export const app: FirebaseApp = initializeApp(
   rtdbUrl ? { ...firebaseConfig, databaseURL: rtdbUrl } : firebaseConfig
 );
 
-// CRITICAL: Explicitly pass firestoreDatabaseId from firebase-applet-config.json
-export const db: Firestore = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db: Firestore =
+  firebaseConfig.firestoreDatabaseId &&
+  firebaseConfig.firestoreDatabaseId !== '(default)'
+    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+    : getFirestore(app);
 export const auth: Auth = getAuth(app);
 
 let rtdbInstance: Database | null = null;

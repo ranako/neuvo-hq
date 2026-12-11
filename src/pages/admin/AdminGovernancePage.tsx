@@ -2,9 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Building2,
+  Check,
   CheckCircle2,
+  Copy,
   DoorClosed,
   History,
+  KeyRound,
   LayoutGrid,
   MailPlus,
   RefreshCw,
@@ -27,6 +30,8 @@ import {
   isRealtimeDbConfigured,
   listAuditLogs,
   NeuvoRole,
+  ProvisionedAdminCredentials,
+  provisionStudioAdminAccount,
   recordAuditLog,
   revokeEmployeeInvite,
   subscribeEmployeeInvites,
@@ -51,8 +56,11 @@ export function AdminGovernancePage() {
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
   const [syncingLayout, setSyncingLayout] = useState(false);
-  const [seatEmails, setSeatEmails] = useState<Record<string, string>>({});
-  const [approvingSeatId, setApprovingSeatId] = useState<string | null>(null);
+  const [seatPasswords, setSeatPasswords] = useState<Record<string, string>>({});
+  const [provisioningSeatId, setProvisioningSeatId] = useState<string | null>(null);
+  const [provisioningAll, setProvisioningAll] = useState(false);
+  const [issuedCredentials, setIssuedCredentials] = useState<ProvisionedAdminCredentials[]>([]);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [inviteForm, setInviteForm] = useState({
     email: '',
@@ -136,48 +144,145 @@ export function AdminGovernancePage() {
     }
   };
 
-  const handleApproveAdminSeat = async (seat: CoreAdminSeatConfig) => {
-    const rawEmail = (seatEmails[seat.id] ?? seat.defaultEmail ?? '').trim().toLowerCase();
-    if (!rawEmail || !rawEmail.includes('@')) {
+  const formatProvisionError = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err);
+    if (raw.includes('auth/operation-not-allowed')) {
+      return 'Enable Email/Password once in Firebase Console → Authentication → Sign-in method, then click Generate again.';
+    }
+    if (raw.includes('auth/email-already-in-use')) {
+      return 'This Studio Login ID already has a Firebase password account.';
+    }
+    return raw;
+  };
+
+  const handleProvisionSeat = async (seat: CoreAdminSeatConfig) => {
+    if (!isOwner) {
       pushToast({
-        title: 'Enter a valid personal Gmail',
-        description: `Add ${seat.name}'s Gmail address to unlock their admin seat & cabin.`,
+        title: 'Owner access required',
+        description: 'Only Niloy (Owner) can provision admin login credentials.',
         variant: 'warning',
       });
       return;
     }
 
-    setApprovingSeatId(seat.id);
+    setProvisioningSeatId(seat.id);
     try {
-      const targetRole: NeuvoRole = isOwner ? 'administrator' : 'manager';
-      const id = await createEmployeeInvite({
-        email: rawEmail,
-        role: targetRole,
+      const creds = await provisionStudioAdminAccount({
+        name: seat.name,
+        email: seat.studioEmail,
+        role: seat.role,
         departmentId: seat.departmentId,
         jobTitle: seat.jobTitle,
-        inviteeName: seat.name,
-        assignedCabinId: seat.cabinId,
+        cabinId: seat.cabinId,
+        cabinName: seat.cabinName,
+        customPassword: seatPasswords[seat.id]?.trim() || undefined,
       });
       await recordAuditLog({
-        action: 'approve_admin_seat',
-        resourceType: 'employeeInvites',
-        resourceId: id,
-        summary: `Approved ${seat.name} (${rawEmail}) as ${targetRole} for ${seat.cabinName}`,
+        action: 'provision_admin_credentials',
+        resourceType: 'users',
+        resourceId: creds.uid,
+        summary: `Provisioned Firebase login ID (${creds.email}) for ${seat.name} (${seat.cabinName})`,
       });
-      setSeatEmails((prev) => ({ ...prev, [seat.id]: '' }));
+      setIssuedCredentials((prev) => [
+        ...prev.filter((c) => c.email !== creds.email),
+        creds,
+      ]);
+      setSeatPasswords((prev) => ({ ...prev, [seat.id]: '' }));
       pushToast({
-        title: `${seat.name} approved for NEUVO HQ`,
-        description: `${rawEmail} can now sign in with Google or set a password on Activate Account.`,
+        title: `Credentials created for ${seat.name}`,
+        description: `Copy ${creds.email} and the generated password from the credentials card below.`,
         variant: 'success',
       });
     } catch (err) {
       pushToast({
-        title: `Could not approve ${seat.name}`,
-        description: err instanceof Error ? err.message : 'Only the Owner can grant Administrator role.',
+        title: `Could not create credentials for ${seat.name}`,
+        description: formatProvisionError(err),
         variant: 'danger',
       });
     } finally {
-      setApprovingSeatId(null);
+      setProvisioningSeatId(null);
+    }
+  };
+
+  const handleProvisionAllSeats = async () => {
+    if (!isOwner) return;
+    setProvisioningAll(true);
+    const created: ProvisionedAdminCredentials[] = [];
+    let skipped = 0;
+    let firstError: string | null = null;
+
+    for (const seat of CORE_ADMIN_SEATS) {
+      try {
+        const creds = await provisionStudioAdminAccount({
+          name: seat.name,
+          email: seat.studioEmail,
+          role: seat.role,
+          departmentId: seat.departmentId,
+          jobTitle: seat.jobTitle,
+          cabinId: seat.cabinId,
+          cabinName: seat.cabinName,
+          customPassword: seatPasswords[seat.id]?.trim() || undefined,
+        });
+        created.push(creds);
+        await recordAuditLog({
+          action: 'provision_admin_credentials',
+          resourceType: 'users',
+          resourceId: creds.uid,
+          summary: `Provisioned Firebase login ID (${creds.email}) for ${seat.name}`,
+        });
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : String(err);
+        if (raw.includes('auth/email-already-in-use')) {
+          skipped += 1;
+        } else {
+          firstError = formatProvisionError(err);
+          break;
+        }
+      }
+    }
+
+    if (created.length > 0) {
+      setIssuedCredentials((prev) => {
+        const next = [...prev];
+        created.forEach((c) => {
+          const idx = next.findIndex((x) => x.email === c.email);
+          if (idx >= 0) next[idx] = c;
+          else next.push(c);
+        });
+        return next;
+      });
+      pushToast({
+        title: `Created ${created.length} admin account${created.length === 1 ? '' : 's'}`,
+        description:
+          skipped > 0
+            ? `${skipped} already existed. Copy the newly generated passwords below.`
+            : 'Copy the one-time IDs & passwords below and share them privately.',
+        variant: 'success',
+      });
+    } else if (firstError) {
+      pushToast({
+        title: 'Credential generation paused',
+        description: firstError,
+        variant: 'danger',
+      });
+    } else if (skipped > 0) {
+      pushToast({
+        title: 'All 4 Studio IDs already exist',
+        description: 'Each admin can sign in with their @neuvohaus.com ID and password.',
+        variant: 'default',
+      });
+    }
+
+    setProvisioningAll(false);
+  };
+
+  const handleCopyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 2000);
+    } catch {
+      pushToast({ title: 'Copy manually from the card', variant: 'default' });
     }
   };
 
@@ -277,40 +382,119 @@ export function AdminGovernancePage() {
         </Card>
       ) : (
         <div className="space-y-6">
-          {/* 4-Admin Roster Setup Panel */}
+          {/* 4-Admin Login IDs & Password Provisioning Panel */}
           <Card className="p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2 text-sm font-semibold">
-                  <ShieldCheck className="w-4 h-4 text-[#982D35]" />
-                  <span>Neuvo Haus 4-Admin Seats (Personal Gmail Allowlist)</span>
+                  <KeyRound className="w-4 h-4 text-[#982D35]" />
+                  <span>Neuvo Haus 4-Admin Login IDs &amp; Passwords</span>
                 </div>
                 <p className="text-xs text-[#777C78] dark:text-[#9EA39E] mt-1">
-                  Enter each admin&apos;s personal Gmail once. They can sign in with Google or set their own password via{' '}
-                  <strong className="text-[#252827] dark:text-[#F2F1ED]">Activate Account</strong>, and their private cabin links automatically.
+                  No personal Gmail needed. Generate ready-to-use Firebase login IDs and secure passwords for Niloy, Kenil, Shivam, and Aatmaja in one click.
                 </p>
               </div>
-              <span className="text-[11px] font-medium text-[#23865B] dark:text-[#4BB884]">
-                Live Firestore sync active
-              </span>
+              {isOwner && (
+                <Button
+                  size="sm"
+                  onClick={() => void handleProvisionAllSeats()}
+                  disabled={provisioningAll || Boolean(provisioningSeatId)}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  {provisioningAll ? 'Generating Accounts...' : 'Generate All 4 IDs & Passwords'}
+                </Button>
+              )}
             </div>
+
+            {issuedCredentials.length > 0 && (
+              <div className="rounded-xl border border-[#23865B]/35 bg-[#23865B]/8 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[#191919] dark:text-[#F2F1ED]">
+                      One-Time Issued Credentials (Copy &amp; Share Privately)
+                    </p>
+                    <p className="text-[11px] text-[#777C78] dark:text-[#9EA39E]">
+                      Passwords are generated securely in your browser and stored only as hashes in Firebase Auth — never saved in code or Firestore.
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      void handleCopyText(
+                        'all',
+                        issuedCredentials
+                          .map((c) => `${c.name} (${c.cabinName})\nID: ${c.email}\nPassword: ${c.password}`)
+                          .join('\n\n')
+                      )
+                    }
+                  >
+                    {copiedKey === 'all' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-[#23865B]" /> Copied All
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" /> Copy All
+                      </>
+                    )}
+                  </Button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {issuedCredentials.map((cred) => (
+                    <div
+                      key={cred.email}
+                      className="rounded-lg border border-[#E5E2DC] dark:border-[#2D302D] bg-white dark:bg-[#191B19] p-3 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-xs font-semibold text-[#191919] dark:text-[#F2F1ED]">
+                          {cred.name} <span className="text-[10px] font-normal text-[#777C78]">· {cred.cabinName}</span>
+                        </p>
+                        <p className="text-[11px] font-mono text-[#4B4F4C] dark:text-[#C8CCC8] truncate">
+                          ID: {cred.email}
+                        </p>
+                        <p className="text-[11px] font-mono font-semibold text-[#982D35] dark:text-[#F5DADC] select-all">
+                          Pass: {cred.password}
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          void handleCopyText(
+                            cred.email,
+                            `${cred.name} — NEUVO HQ\nLogin ID: ${cred.email}\nPassword: ${cred.password}`
+                          )
+                        }
+                      >
+                        {copiedKey === cred.email ? (
+                          <Check className="w-3.5 h-3.5 text-[#23865B]" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {CORE_ADMIN_SEATS.map((seat) => {
+                const studioInvite = invites.find(
+                  (inv) => inv.email.toLowerCase() === seat.studioEmail
+                );
                 const activeEmp = employees.find(
                   (e) =>
-                    e.assignedCabinId === seat.cabinId ||
-                    e.name.toLowerCase().includes(seat.name.split(' ')[0].toLowerCase())
-                );
-                const matchingInvite = invites.find(
-                  (inv) =>
-                    inv.status !== 'revoked' &&
-                    (inv.assignedCabinId === seat.cabinId ||
-                      inv.inviteeName?.toLowerCase() === seat.name.toLowerCase() ||
-                      (seat.defaultEmail && inv.email.toLowerCase() === seat.defaultEmail))
+                    e.email?.toLowerCase() === seat.studioEmail ||
+                    e.assignedCabinId === seat.cabinId
                 );
                 const isOnline = activeEmp && activeEmp.status !== 'offline';
-                const isSeated = Boolean(activeEmp);
+                const hasStudioLogin = Boolean(
+                  studioInvite?.status === 'accepted' ||
+                    employees.some((e) => e.email?.toLowerCase() === seat.studioEmail)
+                );
 
                 return (
                   <div
@@ -342,6 +526,9 @@ export function AdminGovernancePage() {
                               {seat.role === 'owner' ? 'Owner' : 'Admin'}
                             </span>
                           </div>
+                          <p className="text-[11px] font-mono text-[#4B4F4C] dark:text-[#C8CCC8] mt-0.5 truncate">
+                            {seat.studioEmail}
+                          </p>
                           <p className="text-[11px] text-[#777C78] dark:text-[#9EA39E] flex items-center gap-1.5 mt-0.5">
                             <DoorClosed className="w-3 h-3 shrink-0" />
                             <span>{seat.cabinName} · {seat.jobTitle}</span>
@@ -350,7 +537,7 @@ export function AdminGovernancePage() {
                       </div>
 
                       <div className="text-right shrink-0">
-                        {isSeated ? (
+                        {hasStudioLogin || activeEmp ? (
                           <span
                             className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
                               isOnline ? 'text-[#23865B]' : 'text-[#777C78]'
@@ -361,65 +548,41 @@ export function AdminGovernancePage() {
                                 isOnline ? 'bg-[#23865B]' : 'bg-[#A0A0A0]'
                               }`}
                             />
-                            {isOnline ? 'Active · Online' : 'Active · Offline'}
-                          </span>
-                        ) : matchingInvite ? (
-                          <span className="text-[11px] font-medium text-[#D99A35]">
-                            Invited · Pending
+                            {isOnline ? 'Online' : 'Offline'}
                           </span>
                         ) : (
                           <span className="text-[11px] font-medium text-[#982D35]">
-                            Needs Gmail
+                            Ready to generate
                           </span>
                         )}
                       </div>
                     </div>
 
-                    {seat.role === 'owner' ? (
-                      <div className="flex items-center justify-between text-xs pt-1 border-t border-[#E5E2DC] dark:border-[#2D302D] text-[#777C78] dark:text-[#9EA39E]">
-                        <span className="font-mono text-[11px]">{seat.defaultEmail}</span>
+                    {hasStudioLogin ? (
+                      <div className="flex items-center justify-between text-xs pt-2 border-t border-[#E5E2DC] dark:border-[#2D302D] text-[#777C78] dark:text-[#9EA39E]">
                         <span className="inline-flex items-center gap-1 text-[#23865B] font-medium">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Bootstrapped Owner
+                          <CheckCircle2 className="w-3.5 h-3.5" /> ID &amp; Password Active
                         </span>
-                      </div>
-                    ) : isSeated ? (
-                      <div className="flex items-center justify-between text-xs pt-1 border-t border-[#E5E2DC] dark:border-[#2D302D] text-[#777C78] dark:text-[#9EA39E]">
-                        <span>{matchingInvite?.email || 'Verified Firebase admin account'}</span>
-                        <span className="text-[#23865B] font-medium">Cabin linked</span>
+                        <span className="text-[11px]">Cabin linked</span>
                       </div>
                     ) : (
-                      <div className="space-y-2 pt-1 border-t border-[#E5E2DC] dark:border-[#2D302D]">
-                        {matchingInvite && (
-                          <p className="text-[11px] text-[#777C78] dark:text-[#9EA39E]">
-                            Approved Gmail:{' '}
-                            <strong className="font-mono text-[#191919] dark:text-[#F2F1ED]">
-                              {matchingInvite.email}
-                            </strong>{' '}
-                            — waiting for first sign-in.
-                          </p>
-                        )}
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="email"
-                            value={seatEmails[seat.id] ?? ''}
-                            onChange={(e) =>
-                              setSeatEmails((prev) => ({ ...prev, [seat.id]: e.target.value }))
-                            }
-                            placeholder={`${seat.name.toLowerCase()}@gmail.com`}
-                            className="flex-1 min-w-0 text-xs px-3 py-1.5 rounded-lg border border-[#E5E2DC] dark:border-[#2D302D] bg-white dark:bg-[#191B19]"
-                          />
-                          <Button
-                            size="sm"
-                            onClick={() => void handleApproveAdminSeat(seat)}
-                            disabled={approvingSeatId === seat.id}
-                          >
-                            {approvingSeatId === seat.id
-                              ? 'Saving...'
-                              : matchingInvite
-                              ? 'Update Gmail'
-                              : 'Approve Gmail'}
-                          </Button>
-                        </div>
+                      <div className="flex items-center gap-2 pt-2 border-t border-[#E5E2DC] dark:border-[#2D302D]">
+                        <input
+                          type="text"
+                          value={seatPasswords[seat.id] ?? ''}
+                          onChange={(e) =>
+                            setSeatPasswords((prev) => ({ ...prev, [seat.id]: e.target.value }))
+                          }
+                          placeholder="Optional custom pass (or leave blank to auto-generate)"
+                          className="flex-1 min-w-0 text-xs px-3 py-1.5 rounded-lg border border-[#E5E2DC] dark:border-[#2D302D] bg-white dark:bg-[#191B19]"
+                        />
+                        <Button
+                          size="sm"
+                          onClick={() => void handleProvisionSeat(seat)}
+                          disabled={!isOwner || provisioningAll || provisioningSeatId === seat.id}
+                        >
+                          {provisioningSeatId === seat.id ? 'Creating...' : 'Create ID & Pass'}
+                        </Button>
                       </div>
                     )}
                   </div>

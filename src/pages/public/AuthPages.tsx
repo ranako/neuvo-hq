@@ -239,7 +239,7 @@ export function LoginPage() {
               <div>
                 <h1 className="text-lg font-semibold">Verify identity to enter NEUVO HQ</h1>
                 <p className="text-xs text-[#777C78] dark:text-[#9EA39E] mt-1">
-                  Sign in with your approved personal Gmail using Google or your password.
+                  Sign in with your Neuvo Haus Login ID &amp; password (or Google for Owner).
                 </p>
               </div>
 
@@ -259,20 +259,20 @@ export function LoginPage() {
               <div className="relative flex items-center py-1">
                 <div className="flex-1 border-t border-[#E5E2DC] dark:border-[#2D302D]" />
                 <span className="px-3 text-[11px] text-[#777C78] dark:text-[#9EA39E]">
-                  or email &amp; password
+                  or Login ID &amp; password
                 </span>
                 <div className="flex-1 border-t border-[#E5E2DC] dark:border-[#2D302D]" />
               </div>
 
               <form onSubmit={handleEmailSignIn} className="space-y-3.5">
                 <div className="space-y-1.5">
-                  <label className="text-xs font-medium block">Approved personal Gmail</label>
+                  <label className="text-xs font-medium block">Neuvo Haus Login ID</label>
                   <input
                     type="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@gmail.com"
+                    placeholder="shivam@neuvohaus.com"
                     className="w-full text-sm px-3 py-2 rounded-lg border border-[#E5E2DC] dark:border-[#2D302D] bg-[#FAF8F4] dark:bg-[#141514] focus:outline-none focus:border-[#982D35]"
                   />
                 </div>

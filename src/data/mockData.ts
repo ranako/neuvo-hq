@@ -29,6 +29,7 @@ export interface CoreAdminSeatConfig {
   cabinId: string;
   cabinName: string;
   role: 'owner' | 'administrator';
+  studioEmail: string;
   defaultEmail?: string;
   avatarColor: string;
   avatarUrl?: string;
@@ -44,6 +45,7 @@ export const CORE_ADMIN_SEATS: CoreAdminSeatConfig[] = [
     cabinId: 'room_cabin_niloy',
     cabinName: "Niloy's Cabin",
     role: 'owner',
+    studioEmail: 'niloy@neuvohaus.com',
     defaultEmail: 'dniloy585@gmail.com',
     avatarColor: '#982D35',
     avatarUrl: EMPLOYEE_AVATARS.emp_niloy,
@@ -57,6 +59,7 @@ export const CORE_ADMIN_SEATS: CoreAdminSeatConfig[] = [
     cabinId: 'room_cabin_kenil',
     cabinName: "Kenil's Cabin",
     role: 'administrator',
+    studioEmail: 'kenil@neuvohaus.com',
     avatarColor: '#B87424',
     avatarUrl: EMPLOYEE_AVATARS.emp_kenil,
   },
@@ -64,11 +67,13 @@ export const CORE_ADMIN_SEATS: CoreAdminSeatConfig[] = [
     id: 'emp_shivam',
     name: 'Shivam',
     initials: 'SH',
-    jobTitle: 'Development Admin',
+    jobTitle: 'Development Owner & Admin',
     departmentId: 'dept_dev',
     cabinId: 'room_cabin_shivam',
     cabinName: "Shivam's Cabin",
-    role: 'administrator',
+    role: 'owner',
+    studioEmail: 'shivam@neuvohaus.com',
+    defaultEmail: 'rshivam993909@gmail.com',
     avatarColor: '#23865B',
     avatarUrl: EMPLOYEE_AVATARS.emp_shivam,
   },
@@ -81,6 +86,7 @@ export const CORE_ADMIN_SEATS: CoreAdminSeatConfig[] = [
     cabinId: 'room_cabin_aatmaja',
     cabinName: "Aatmaja's Cabin",
     role: 'administrator',
+    studioEmail: 'aatmaja@neuvohaus.com',
     avatarColor: '#6B5876',
   },
 ];

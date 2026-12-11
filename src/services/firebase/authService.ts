@@ -1,4 +1,6 @@
+import { deleteApp, initializeApp } from 'firebase/app';
 import {
+  getAuth,
   GoogleAuthProvider,
   signInWithPopup,
   signInWithEmailAndPassword,
@@ -10,6 +12,7 @@ import {
   updateProfile,
   User as FirebaseUser,
 } from 'firebase/auth';
+import firebaseConfig from '../../../firebase-applet-config.json';
 import {
   collection,
   doc,
@@ -29,7 +32,7 @@ import { markPresenceOfflineNow } from './presenceService';
 import { claimAssignedCabinOnLogin, vacateRoomsOnLogout } from './roomService';
 import {
   auth,
-  BOOTSTRAPPED_OWNER_EMAIL,
+  BOOTSTRAPPED_OWNER_EMAILS,
   db,
   handleFirestoreError,
   OperationType,
@@ -48,6 +51,33 @@ export interface AuthSessionResult {
   profile: UserProfileDoc | null;
   status: 'active' | 'needs_verification' | 'not_invited' | 'inactive';
   message?: string;
+}
+
+export const STUDIO_ADMIN_EMAILS = new Set([
+  'niloy@neuvohaus.com',
+  'kenil@neuvohaus.com',
+  'shivam@neuvohaus.com',
+  'aatmaja@neuvohaus.com',
+]);
+
+export interface ProvisionedAdminCredentials {
+  uid: string;
+  name: string;
+  email: string;
+  password: string;
+  role: NeuvoRole;
+  cabinName: string;
+}
+
+export function generateStrongStudioPassword(length = 12): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const bytes = new Uint32Array(length);
+  crypto.getRandomValues(bytes);
+  let body = '';
+  for (let i = 0; i < length; i += 1) {
+    body += alphabet[bytes[i] % alphabet.length];
+  }
+  return `NH-${body.slice(0, 4)}-${body.slice(4, 8)}-${body.slice(8)}`;
 }
 
 const googleProvider = new GoogleAuthProvider();
@@ -120,7 +150,10 @@ export async function logoutUser(): Promise<void> {
 export async function resolveAndActivateUser(
   firebaseUser: FirebaseUser
 ): Promise<AuthSessionResult> {
-  if (!firebaseUser.emailVerified || !firebaseUser.email) {
+  const rawEmail = firebaseUser.email?.trim().toLowerCase() ?? '';
+  const isProvisionedStudioAccount = STUDIO_ADMIN_EMAILS.has(rawEmail);
+
+  if (!rawEmail || (!firebaseUser.emailVerified && !isProvisionedStudioAccount)) {
     return {
       firebaseUser,
       profile: null,
@@ -156,9 +189,9 @@ export async function resolveAndActivateUser(
     return { firebaseUser, profile, status: 'active' };
   }
 
-  // First-time sign-in: check bootstrapped Owner OR pending admin-approved invite
-  const normalizedEmail = firebaseUser.email.trim().toLowerCase();
-  const isBootstrappedOwner = normalizedEmail === BOOTSTRAPPED_OWNER_EMAIL;
+  // First-time sign-in: check bootstrapped Owners (Niloy / Shivam) OR pending admin-approved invite
+  const normalizedEmail = rawEmail;
+  const isBootstrappedOwner = BOOTSTRAPPED_OWNER_EMAILS.has(normalizedEmail);
 
   let assignedRole: NeuvoRole = 'administrator';
   let assignedDeptId = 'dept_mgmt';
@@ -169,10 +202,17 @@ export async function resolveAndActivateUser(
 
   if (isBootstrappedOwner) {
     assignedRole = 'owner';
-    assignedDeptId = 'dept_mgmt';
-    assignedTitle = 'Founder & Owner';
-    assignedCabinId = 'room_cabin_niloy';
-    inviteeName = 'Niloy Das';
+    if (normalizedEmail === 'rshivam993909@gmail.com') {
+      assignedDeptId = 'dept_dev';
+      assignedTitle = 'Development Owner & Admin';
+      assignedCabinId = 'room_cabin_shivam';
+      inviteeName = 'Shivam';
+    } else {
+      assignedDeptId = 'dept_mgmt';
+      assignedTitle = 'Founder & Owner';
+      assignedCabinId = 'room_cabin_niloy';
+      inviteeName = 'Niloy Das';
+    }
   } else {
     inviteDocId = emailToInviteId(normalizedEmail);
     const inviteRef = doc(db, 'employeeInvites', inviteDocId);
@@ -379,4 +419,125 @@ export async function deleteEmployeeInvite(inviteId: string): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+/**
+ * Owner-only provisioning of real Firebase Auth Email+Password accounts for the
+ * 4 Neuvo Haus admins (Niloy, Kenil, Shivam, Aatmaja) using an isolated secondary
+ * Firebase App so the Owner's live session is never interrupted.
+ * Passwords are generated in-memory via Web Crypto (or entered by the Owner) and
+ * are NEVER hardcoded in source code or written to Firestore/localStorage.
+ */
+export async function provisionStudioAdminAccount(payload: {
+  name: string;
+  email: string;
+  role: NeuvoRole;
+  departmentId: string;
+  jobTitle: string;
+  cabinId: string;
+  cabinName: string;
+  customPassword?: string;
+}): Promise<ProvisionedAdminCredentials> {
+  const actorUid = auth.currentUser?.uid;
+  if (!actorUid) throw new Error('Owner authentication required.');
+
+  const cleanEmail = payload.email.trim().toLowerCase();
+  const cleanName = clampString(payload.name, 100);
+  const password = payload.customPassword?.trim() || generateStrongStudioPassword();
+
+  if (password.length < 8) {
+    throw new Error('Password must be at least 8 characters long.');
+  }
+
+  const secondaryAppName = `neuvo-provision-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const secondaryApp = initializeApp(firebaseConfig, secondaryAppName);
+  const secondaryAuth = getAuth(secondaryApp);
+
+  let newUid = '';
+  try {
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
+    newUid = sanitizeId(cred.user.uid);
+    if (cleanName) {
+      await updateProfile(cred.user, { displayName: cleanName });
+    }
+    await signOut(secondaryAuth);
+  } finally {
+    await deleteApp(secondaryApp).catch(() => {});
+  }
+
+  const inviteId = emailToInviteId(cleanEmail);
+  const nowTs = serverTimestamp();
+  const batch = writeBatch(db);
+
+  batch.set(doc(db, 'users', newUid), {
+    uid: newUid,
+    displayName: cleanName,
+    email: cleanEmail,
+    photoURL: '',
+    departmentId: sanitizeId(payload.departmentId),
+    role: payload.role,
+    jobTitle: clampString(payload.jobTitle, 120),
+    bio: 'Administrator at Neuvo Haus HQ.',
+    workMode: 'in_office',
+    assignedCabinId: sanitizeId(payload.cabinId),
+    location: 'Neuvo Haus Studio',
+    timezone: 'IST (UTC+5:30)',
+    isActive: true,
+    createdAt: nowTs,
+    updatedAt: nowTs,
+  });
+
+  batch.set(doc(db, 'directory', newUid), {
+    uid: newUid,
+    displayName: cleanName,
+    photoURL: '',
+    departmentId: sanitizeId(payload.departmentId),
+    role: payload.role,
+    jobTitle: clampString(payload.jobTitle, 120),
+    bio: 'Administrator at Neuvo Haus HQ.',
+    workMode: 'in_office',
+    assignedCabinId: sanitizeId(payload.cabinId),
+    location: 'Neuvo Haus Studio',
+    timezone: 'IST (UTC+5:30)',
+    isActive: true,
+    updatedAt: nowTs,
+  });
+
+  batch.set(doc(db, 'employeeInvites', inviteId), {
+    email: cleanEmail,
+    inviteeName: cleanName,
+    role: payload.role,
+    departmentId: sanitizeId(payload.departmentId),
+    jobTitle: clampString(payload.jobTitle, 120),
+    assignedCabinId: sanitizeId(payload.cabinId),
+    invitedBy: sanitizeId(actorUid),
+    status: 'accepted',
+    createdAt: nowTs,
+    updatedAt: nowTs,
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${newUid}`);
+  }
+
+  // Bind private cabin ownership immediately unless it is the currently signed-in Owner's own cabin
+  const actorEmail = auth.currentUser?.email?.trim().toLowerCase() ?? '';
+  const isActorOwnCabin =
+    (actorEmail === 'dniloy585@gmail.com' && payload.cabinId === 'room_cabin_niloy') ||
+    (actorEmail === 'rshivam993909@gmail.com' && payload.cabinId === 'room_cabin_shivam');
+
+  if (!isActorOwnCabin) {
+    await claimAssignedCabinOnLogin(payload.cabinId, newUid).catch(() => {});
+  }
+
+  return {
+    uid: newUid,
+    name: cleanName,
+    email: cleanEmail,
+    password,
+    role: payload.role,
+    cabinName: payload.cabinName,
+  };
 }
