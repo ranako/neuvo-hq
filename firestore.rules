@@ -1,0 +1,1354 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // 1. GLOBAL SAFETY NET (Default Deny)
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // 2. CORE IDENTITY, VALIDATION & RBAC PRIMITIVES
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalId(val) {
+      return val == null || (val is string && val.size() <= 128 && (val == '' || val.matches('^[a-zA-Z0-9_\\-]+$')));
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 254 && val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function emailToInviteId(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isValidIdList(listVal, maxLen) {
+      return listVal is list
+        && listVal.size() <= maxLen
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 128));
+    }
+
+    function isValidRole(role) {
+      return role in ['owner', 'administrator', 'manager', 'employee'];
+    }
+
+    function isValidAccessPolicy(policy) {
+      return policy in ['open', 'knock', 'private', 'dnd'];
+    }
+
+    // Bootstrapped Owner (strictly requires verified email)
+    function isBootstrappedOwner() {
+      return isVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'dniloy585@gmail.com';
+    }
+
+    function hasUserDoc() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveEmployee() {
+      return isVerified()
+        && (
+          isBootstrappedOwner()
+          || (hasUserDoc() && currentUserData().isActive == true)
+        );
+    }
+
+    function isOwnerRole() {
+      return isVerified()
+        && (
+          isBootstrappedOwner()
+          || (hasUserDoc() && currentUserData().isActive == true && currentUserData().role == 'owner')
+        );
+    }
+
+    function isAdminOrOwner() {
+      return isVerified()
+        && (
+          isBootstrappedOwner()
+          || (
+            hasUserDoc()
+            && currentUserData().isActive == true
+            && currentUserData().role in ['owner', 'administrator']
+          )
+        );
+    }
+
+    function isManagerOrAbove() {
+      return isVerified()
+        && (
+          isBootstrappedOwner()
+          || (
+            hasUserDoc()
+            && currentUserData().isActive == true
+            && currentUserData().role in ['owner', 'administrator', 'manager']
+          )
+        );
+    }
+
+    function isDepartmentManager(deptId) {
+      return isManagerOrAbove()
+        && (
+          isAdminOrOwner()
+          || (
+            hasUserDoc()
+            && currentUserData().departmentId == deptId
+            && currentUserData().role == 'manager'
+          )
+        );
+    }
+
+    function isOwnerOfDoc(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function hasPendingInviteForAuthUser() {
+      return isVerified()
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/employeeInvites/$(emailToInviteId(request.auth.token.email)))
+        && get(/databases/$(database)/documents/employeeInvites/$(emailToInviteId(request.auth.token.email))).data.status == 'pending';
+    }
+
+    function authUserInvite() {
+      return get(/databases/$(database)/documents/employeeInvites/$(emailToInviteId(request.auth.token.email))).data;
+    }
+
+    // =========================================================================
+    // 3. ENTITY VALIDATION BLUEPRINTS (Anti-Update-Gap)
+    // =========================================================================
+
+    function isValidUser(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'departmentId', 'role', 'jobTitle', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL', 'departmentId', 'role', 'jobTitle',
+          'bio', 'workMode', 'assignedCabinId', 'location', 'timezone', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidString(data.displayName, 1, 100)
+        && isValidEmail(data.email)
+        && (!('photoURL' in data) || isValidOptionalString(data.photoURL, 512))
+        && isValidId(data.departmentId)
+        && isValidRole(data.role)
+        && isValidString(data.jobTitle, 1, 120)
+        && (!('bio' in data) || isValidOptionalString(data.bio, 500))
+        && (!('workMode' in data) || data.workMode in ['in_office', 'remote'])
+        && (!('assignedCabinId' in data) || isValidOptionalId(data.assignedCabinId))
+        && (!('location' in data) || isValidOptionalString(data.location, 120))
+        && (!('timezone' in data) || isValidOptionalString(data.timezone, 64))
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDirectoryProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'departmentId', 'role', 'jobTitle', 'isActive', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'photoURL', 'departmentId', 'role', 'jobTitle',
+          'bio', 'workMode', 'assignedCabinId', 'location', 'timezone', 'isActive', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidString(data.displayName, 1, 100)
+        && (!('photoURL' in data) || isValidOptionalString(data.photoURL, 512))
+        && isValidId(data.departmentId)
+        && isValidRole(data.role)
+        && isValidString(data.jobTitle, 1, 120)
+        && (!('bio' in data) || isValidOptionalString(data.bio, 500))
+        && (!('workMode' in data) || data.workMode in ['in_office', 'remote'])
+        && (!('assignedCabinId' in data) || isValidOptionalId(data.assignedCabinId))
+        && (!('location' in data) || isValidOptionalString(data.location, 120))
+        && (!('timezone' in data) || isValidOptionalString(data.timezone, 64))
+        && data.isActive is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployeeInvite(data) {
+      return data.keys().hasAll([
+          'email', 'role', 'departmentId', 'jobTitle', 'invitedBy', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'role', 'departmentId', 'jobTitle', 'invitedBy', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidEmail(data.email)
+        && isValidRole(data.role)
+        && isValidId(data.departmentId)
+        && isValidString(data.jobTitle, 1, 120)
+        && isValidId(data.invitedBy)
+        && data.status in ['pending', 'accepted', 'revoked']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDepartment(data) {
+      return data.keys().hasAll(['name', 'description', 'memberIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'name', 'code', 'description', 'accentColor', 'managerId', 'memberIds', 'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.name, 1, 80)
+        && (!('code' in data) || isValidString(data.code, 1, 12))
+        && isValidString(data.description, 0, 400)
+        && (!('accentColor' in data) || isValidString(data.accentColor, 1, 24))
+        && (!('managerId' in data) || isValidOptionalId(data.managerId))
+        && isValidIdList(data.memberIds, 100)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOfficeFloor(data) {
+      return data.keys().hasAll(['name', 'sortOrder', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'description', 'sortOrder', 'createdAt', 'updatedAt'])
+        && isValidString(data.name, 1, 100)
+        && (!('description' in data) || isValidOptionalString(data.description, 300))
+        && data.sortOrder is number && data.sortOrder >= 1 && data.sortOrder <= 50
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll([
+          'name', 'type', 'floorId', 'floor', 'capacity', 'accessPolicy',
+          'occupantIds', 'isActive', 'x', 'y', 'width', 'height', 'doorSide', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'type', 'floorId', 'floor', 'departmentId', 'description', 'capacity', 'ownerId',
+          'accessPolicy', 'occupantIds', 'isActive', 'x', 'y', 'width', 'height', 'doorSide', 'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.name, 1, 100)
+        && data.type in ['reception', 'waiting', 'cabin', 'meeting', 'conference', 'lounge', 'zone']
+        && isValidId(data.floorId)
+        && data.floor is number && data.floor >= 1 && data.floor <= 50
+        && (!('departmentId' in data) || isValidOptionalId(data.departmentId))
+        && (!('description' in data) || isValidOptionalString(data.description, 400))
+        && data.capacity is number && data.capacity >= 1 && data.capacity <= 100
+        && (!('ownerId' in data) || isValidOptionalId(data.ownerId))
+        && isValidAccessPolicy(data.accessPolicy)
+        && isValidIdList(data.occupantIds, 50)
+        && data.isActive is bool
+        && data.x is number && data.x >= 0 && data.x <= 5000
+        && data.y is number && data.y >= 0 && data.y <= 5000
+        && data.width is number && data.width >= 40 && data.width <= 3000
+        && data.height is number && data.height >= 40 && data.height <= 3000
+        && data.doorSide in ['top', 'bottom', 'left', 'right', 'none']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCabin(data) {
+      return data.keys().hasAll([
+          'name', 'roomId', 'employeeId', 'departmentId', 'accessPolicy', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'roomId', 'employeeId', 'departmentId', 'accessPolicy', 'description', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.name, 1, 100)
+        && isValidId(data.roomId)
+        && isValidId(data.employeeId)
+        && isValidId(data.departmentId)
+        && isValidAccessPolicy(data.accessPolicy)
+        && (!('description' in data) || isValidOptionalString(data.description, 400))
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKnock(data) {
+      return data.keys().hasAll(['senderId', 'receiverId', 'roomId', 'status', 'createdAt', 'expiresAt', 'updatedAt'])
+        && data.keys().hasOnly(['senderId', 'receiverId', 'roomId', 'message', 'status', 'createdAt', 'expiresAt', 'updatedAt'])
+        && isValidId(data.senderId)
+        && isValidId(data.receiverId)
+        && data.senderId != data.receiverId
+        && isValidId(data.roomId)
+        && (!('message' in data) || isValidOptionalString(data.message, 240))
+        && data.status in ['pending', 'accepted', 'rejected', 'cancelled', 'expired']
+        && data.createdAt is timestamp
+        && data.expiresAt is number
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data) {
+      return data.keys().hasAll(['type', 'participantIds', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'type', 'title', 'participantIds', 'lastMessage', 'lastMessageAt', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.type in ['direct', 'group']
+        && (!('title' in data) || isValidOptionalString(data.title, 120))
+        && isValidIdList(data.participantIds, 50)
+        && data.participantIds.size() >= 2
+        && (!('lastMessage' in data) || isValidOptionalString(data.lastMessage, 500))
+        && (!('lastMessageAt' in data) || data.lastMessageAt == null || data.lastMessageAt is timestamp)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['senderId', 'content', 'messageType', 'createdAt', 'isDeleted'])
+        && data.keys().hasOnly(['senderId', 'content', 'messageType', 'createdAt', 'editedAt', 'isDeleted'])
+        && isValidId(data.senderId)
+        && isValidString(data.content, 1, 4000)
+        && data.messageType in ['text', 'system']
+        && data.createdAt is timestamp
+        && (!('editedAt' in data) || data.editedAt == null || data.editedAt is timestamp)
+        && data.isDeleted is bool;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['name', 'ownerId', 'memberIds', 'departmentId', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'name', 'description', 'ownerId', 'memberIds', 'departmentId', 'status',
+          'startDate', 'deadline', 'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.name, 1, 120)
+        && (!('description' in data) || isValidOptionalString(data.description, 1500))
+        && isValidId(data.ownerId)
+        && isValidIdList(data.memberIds, 100)
+        && data.memberIds.size() >= 1
+        && isValidId(data.departmentId)
+        && data.status in ['planning', 'active', 'on_hold', 'completed']
+        && (!('startDate' in data) || isValidOptionalString(data.startDate, 32))
+        && (!('deadline' in data) || isValidOptionalString(data.deadline, 32))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['title', 'assignedBy', 'status', 'priority', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'title', 'description', 'assignedTo', 'assignedBy', 'status', 'priority', 'dueDate', 'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.title, 1, 160)
+        && (!('description' in data) || isValidOptionalString(data.description, 2000))
+        && (!('assignedTo' in data) || isValidOptionalId(data.assignedTo))
+        && isValidId(data.assignedBy)
+        && data.status in ['todo', 'in_progress', 'in_review', 'completed']
+        && data.priority in ['low', 'medium', 'high', 'urgent']
+        && (!('dueDate' in data) || isValidOptionalString(data.dueDate, 32))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProjectDiscussion(data) {
+      return data.keys().hasAll(['authorId', 'content', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['authorId', 'content', 'createdAt', 'updatedAt'])
+        && isValidId(data.authorId)
+        && isValidString(data.content, 1, 2000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMeeting(data) {
+      return data.keys().hasAll([
+          'title', 'roomId', 'organizerId', 'participantIds', 'scheduledAt', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'description', 'roomId', 'organizerId', 'participantIds', 'scheduledAt', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidString(data.title, 1, 140)
+        && (!('description' in data) || isValidOptionalString(data.description, 1000))
+        && isValidId(data.roomId)
+        && isValidId(data.organizerId)
+        && isValidIdList(data.participantIds, 50)
+        && isValidString(data.scheduledAt, 1, 64)
+        && data.status in ['scheduled', 'live', 'completed', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['title', 'content', 'authorId', 'priority', 'readByIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'content', 'authorId', 'priority', 'readByIds', 'createdAt', 'updatedAt'])
+        && isValidString(data.title, 1, 160)
+        && isValidString(data.content, 1, 4000)
+        && isValidId(data.authorId)
+        && data.priority in ['normal', 'important', 'urgent']
+        && isValidIdList(data.readByIds, 100)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKnowledgeArticle(data) {
+      return data.keys().hasAll(['title', 'category', 'content', 'authorId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'category', 'content', 'authorId', 'departmentId', 'createdAt', 'updatedAt'])
+        && isValidString(data.title, 1, 160)
+        && isValidString(data.category, 1, 64)
+        && isValidString(data.content, 1, 8000)
+        && isValidId(data.authorId)
+        && (!('departmentId' in data) || isValidOptionalId(data.departmentId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['recipientId', 'type', 'title', 'message', 'isRead', 'createdAt'])
+        && data.keys().hasOnly(['recipientId', 'type', 'title', 'message', 'referenceId', 'isRead', 'createdAt'])
+        && isValidId(data.recipientId)
+        && data.type in [
+          'new_message', 'knock_request', 'knock_accepted', 'knock_rejected',
+          'meeting_invite', 'meeting_updated', 'task_assigned', 'task_updated',
+          'project_invite', 'announcement'
+        ]
+        && isValidString(data.title, 1, 160)
+        && isValidString(data.message, 1, 600)
+        && (!('referenceId' in data) || isValidOptionalId(data.referenceId))
+        && data.isRead is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorId', 'action', 'resourceType', 'resourceId', 'createdAt'])
+        && data.keys().hasOnly(['actorId', 'action', 'resourceType', 'resourceId', 'summary', 'createdAt'])
+        && isValidId(data.actorId)
+        && isValidString(data.action, 1, 80)
+        && isValidString(data.resourceType, 1, 64)
+        && isValidString(data.resourceId, 1, 128)
+        && (!('summary' in data) || isValidOptionalString(data.summary, 300))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWorkspaceConfig(data) {
+      return data.keys().hasAll(['orgName', 'officeName', 'updatedAt'])
+        && data.keys().hasOnly(['orgName', 'officeName', 'industry', 'seededBy', 'updatedAt'])
+        && isValidString(data.orgName, 1, 100)
+        && isValidString(data.officeName, 1, 100)
+        && (!('industry' in data) || isValidOptionalString(data.industry, 160))
+        && (!('seededBy' in data) || isValidOptionalId(data.seededBy))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPresenceState(data) {
+      return data.keys().hasAll(['uid', 'status', 'location', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'status', 'location', 'roomId', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.status in ['available', 'busy', 'in_meeting', 'away', 'dnd', 'offline']
+        && data.location in ['personal_cabin', 'creative_studio', 'development', 'management', 'meeting_room', 'lounge', 'remote']
+        && (!('roomId' in data) || isValidOptionalId(data.roomId))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRtcPeer(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'callMode', 'micEnabled', 'camEnabled', 'screenSharing', 'joinedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'callMode', 'micEnabled', 'camEnabled', 'screenSharing', 'joinedAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isValidString(data.displayName, 1, 100)
+        && data.callMode in ['voice', 'video']
+        && data.micEnabled is bool
+        && data.camEnabled is bool
+        && data.screenSharing is bool
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRtcSignal(data) {
+      return data.keys().hasAll(['fromUid', 'toUid', 'kind', 'createdAt'])
+        && data.keys().hasOnly(['fromUid', 'toUid', 'kind', 'sdp', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'])
+        && isValidId(data.fromUid)
+        && isValidId(data.toUid)
+        && data.fromUid != data.toUid
+        && data.kind in ['offer', 'answer', 'ice']
+        && (!('sdp' in data) || (data.sdp is string && data.sdp.size() <= 16000))
+        && (!('candidate' in data) || (data.candidate is string && data.candidate.size() <= 2048))
+        && (!('sdpMid' in data) || (data.sdpMid is string && data.sdpMid.size() <= 64))
+        && (!('sdpMLineIndex' in data) || (data.sdpMLineIndex is number && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 64))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRoomCallMessage(data) {
+      return data.keys().hasAll(['senderId', 'senderName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['senderId', 'senderName', 'text', 'createdAt'])
+        && isValidId(data.senderId)
+        && isValidString(data.senderName, 1, 100)
+        && isValidString(data.text, 1, 1000)
+        && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // 4. COLLECTION RULES
+    // =========================================================================
+
+    // --- users/{userId} (PII Isolated: Only self or Owner/Administrator) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerified() && (isOwnerOfDoc(userId) || isAdminOrOwner());
+      allow list: if isAdminOrOwner() && resource.data.uid is string;
+
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isValidUser(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          // Bootstrapped Owner initial self-provisioning
+          (isOwnerOfDoc(userId) && isBootstrappedOwner() && incoming().role == 'owner' && incoming().isActive == true)
+          // Invite-only self-activation (strictly bound to admin-approved invite)
+          || (
+            isOwnerOfDoc(userId)
+            && hasPendingInviteForAuthUser()
+            && incoming().email.lower() == request.auth.token.email.lower()
+            && incoming().role == authUserInvite().role
+            && incoming().role != 'owner'
+            && incoming().departmentId == authUserInvite().departmentId
+            && incoming().isActive == true
+          )
+          // Owner/Administrator provisioning a profile directly (Administrators cannot create Owners)
+          || (isOwnerRole())
+          || (isAdminOrOwner() && incoming().role in ['manager', 'employee'])
+        );
+
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Owner can update any non-immutable field (including administrator roles)
+          isOwnerRole()
+          // Tier 2: Administrator can manage managers & employees (cannot modify owners or promote to owner/administrator)
+          || (
+            isAdminOrOwner()
+            && existing().role in ['manager', 'employee']
+            && incoming().role in ['manager', 'employee']
+            && incoming().email == existing().email
+          )
+          // Tier 3: Employee self-service profile edit (cannot change role, department, email, or isActive)
+          || (
+            isOwnerOfDoc(userId)
+            && existing().isActive == true
+            && incoming().role == existing().role
+            && incoming().departmentId == existing().departmentId
+            && incoming().email == existing().email
+            && incoming().isActive == existing().isActive
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'jobTitle', 'bio', 'workMode', 'location', 'timezone', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isOwnerRole() && userId != request.auth.uid;
+    }
+
+    // --- directory/{userId} (Non-PII Active Employee Directory) ---
+    match /directory/{userId} {
+      allow get: if isValidId(userId) && isActiveEmployee();
+      allow list: if isActiveEmployee() && resource.data.isActive is bool;
+
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isValidDirectoryProfile(incoming())
+        && incoming().uid == userId
+        && incoming().updatedAt == request.time
+        && (
+          isAdminOrOwner()
+          || (
+            isOwnerOfDoc(userId)
+            && existsAfter(/databases/$(database)/documents/users/$(userId))
+            && getAfter(/databases/$(database)/documents/users/$(userId)).data.role == incoming().role
+            && getAfter(/databases/$(database)/documents/users/$(userId)).data.departmentId == incoming().departmentId
+            && getAfter(/databases/$(database)/documents/users/$(userId)).data.isActive == incoming().isActive
+          )
+        );
+
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidDirectoryProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          isOwnerRole()
+          || (
+            isAdminOrOwner()
+            && existing().role in ['manager', 'employee']
+            && incoming().role in ['manager', 'employee']
+          )
+          || (
+            isOwnerOfDoc(userId)
+            && existing().isActive == true
+            && incoming().role == existing().role
+            && incoming().departmentId == existing().departmentId
+            && incoming().isActive == existing().isActive
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'jobTitle', 'bio', 'workMode', 'location', 'timezone', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isOwnerRole() && userId != request.auth.uid;
+    }
+
+    // --- employeeInvites/{inviteId} (Invite-Only Allowlist) ---
+    match /employeeInvites/{inviteId} {
+      allow get: if isValidId(inviteId)
+        && isVerified()
+        && (
+          isAdminOrOwner()
+          || (request.auth.token.email is string && inviteId == emailToInviteId(request.auth.token.email))
+        );
+      allow list: if isAdminOrOwner() && resource.data.status in ['pending', 'accepted', 'revoked'];
+
+      allow create: if isValidId(inviteId)
+        && isAdminOrOwner()
+        && isValidEmployeeInvite(incoming())
+        && inviteId == emailToInviteId(incoming().email)
+        && incoming().invitedBy == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isOwnerRole() || incoming().role in ['manager', 'employee']);
+
+      allow update: if isValidId(inviteId)
+        && isVerified()
+        && isValidEmployeeInvite(incoming())
+        && incoming().email == existing().email
+        && incoming().invitedBy == existing().invitedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdminOrOwner()
+          // Invited user marks their own pending invite as accepted atomically with profile creation
+          || (
+            existing().status == 'pending'
+            && incoming().status == 'accepted'
+            && request.auth.token.email is string
+            && inviteId == emailToInviteId(request.auth.token.email)
+            && incoming().role == existing().role
+            && incoming().departmentId == existing().departmentId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+          )
+        );
+
+      allow delete: if isValidId(inviteId) && isAdminOrOwner();
+    }
+
+    // --- departments/{departmentId} ---
+    match /departments/{departmentId} {
+      allow get: if isValidId(departmentId) && isActiveEmployee();
+      allow list: if isActiveEmployee() && resource.data.name is string;
+
+      allow create: if isValidId(departmentId)
+        && isAdminOrOwner()
+        && isValidDepartment(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(departmentId)
+        && isActiveEmployee()
+        && isValidDepartment(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdminOrOwner()
+          || (
+            isDepartmentManager(departmentId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['description', 'memberIds', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(departmentId) && isAdminOrOwner();
+    }
+
+    // --- officeFloors/{floorId} ---
+    match /officeFloors/{floorId} {
+      allow get: if isValidId(floorId) && isActiveEmployee();
+      allow list: if isActiveEmployee() && resource.data.sortOrder is number;
+
+      allow create: if isValidId(floorId)
+        && isAdminOrOwner()
+        && isValidOfficeFloor(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(floorId)
+        && isAdminOrOwner()
+        && isValidOfficeFloor(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(floorId) && isAdminOrOwner();
+    }
+
+    // --- rooms/{roomId} ---
+    match /rooms/{roomId} {
+      allow get: if isValidId(roomId) && isActiveEmployee();
+      allow list: if isActiveEmployee() && resource.data.isActive is bool;
+
+      allow create: if isValidId(roomId)
+        && isAdminOrOwner()
+        && isValidRoom(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(roomId)
+        && isActiveEmployee()
+        && isValidRoom(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Owner/Admin full room configuration
+          isAdminOrOwner()
+          // Tier 2: Cabin owner updates their own cabin access policy or occupancy
+          || (
+            existing().ownerId == request.auth.uid
+            && incoming().ownerId == existing().ownerId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['accessPolicy', 'occupantIds', 'updatedAt'])
+          )
+          // Tier 3a: Active employee enters an open room (can only add self, never evict others)
+          || (
+            existing().isActive == true
+            && existing().accessPolicy == 'open'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['occupantIds', 'updatedAt'])
+            && (request.auth.uid in incoming().occupantIds)
+            && incoming().occupantIds.hasAll(existing().occupantIds)
+            && incoming().occupantIds.size() <= existing().occupantIds.size() + 1
+          )
+          // Tier 3b: Active employee leaves a room they are inside (can only remove self)
+          || (
+            existing().isActive == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['occupantIds', 'updatedAt'])
+            && (request.auth.uid in existing().occupantIds)
+            && !(request.auth.uid in incoming().occupantIds)
+            && existing().occupantIds.hasAll(incoming().occupantIds)
+            && incoming().occupantIds.size() + 1 == existing().occupantIds.size()
+          )
+        );
+
+      allow delete: if isValidId(roomId) && isAdminOrOwner();
+
+      function isRoomCallMember() {
+        return isActiveEmployee()
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && (
+            isAdminOrOwner()
+            || (request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.occupantIds)
+            || (
+              'ownerId' in get(/databases/$(database)/documents/rooms/$(roomId)).data
+              && get(/databases/$(database)/documents/rooms/$(roomId)).data.ownerId == request.auth.uid
+            )
+          );
+      }
+
+      // --- rooms/{roomId}/rtcPeers/{peerUid} ---
+      match /rtcPeers/{peerUid} {
+        allow get: if isValidId(roomId) && isValidId(peerUid) && isRoomCallMember();
+        allow list: if isValidId(roomId) && isRoomCallMember() && resource.data.uid is string;
+
+        allow create: if isValidId(roomId)
+          && isValidId(peerUid)
+          && isRoomCallMember()
+          && isOwnerOfDoc(peerUid)
+          && isValidRtcPeer(incoming())
+          && incoming().uid == request.auth.uid
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(roomId)
+          && isValidId(peerUid)
+          && isRoomCallMember()
+          && isOwnerOfDoc(peerUid)
+          && isValidRtcPeer(incoming())
+          && incoming().uid == existing().uid
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'callMode', 'micEnabled', 'camEnabled', 'screenSharing', 'updatedAt']);
+
+        allow delete: if isValidId(roomId)
+          && isValidId(peerUid)
+          && isActiveEmployee()
+          && (isOwnerOfDoc(peerUid) || isAdminOrOwner());
+      }
+
+      // --- rooms/{roomId}/rtcSignals/{signalId} ---
+      match /rtcSignals/{signalId} {
+        allow get: if isValidId(roomId)
+          && isValidId(signalId)
+          && isRoomCallMember()
+          && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+
+        allow list: if isValidId(roomId)
+          && isRoomCallMember()
+          && (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid);
+
+        allow create: if isValidId(roomId)
+          && isValidId(signalId)
+          && isRoomCallMember()
+          && isValidRtcSignal(incoming())
+          && incoming().fromUid == request.auth.uid
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isValidId(roomId)
+          && isValidId(signalId)
+          && isActiveEmployee()
+          && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid || isAdminOrOwner());
+      }
+
+      // --- rooms/{roomId}/callChat/{messageId} ---
+      match /callChat/{messageId} {
+        allow get: if isValidId(roomId) && isValidId(messageId) && isRoomCallMember();
+        allow list: if isValidId(roomId) && isRoomCallMember() && resource.data.senderId is string;
+
+        allow create: if isValidId(roomId)
+          && isValidId(messageId)
+          && isRoomCallMember()
+          && isValidRoomCallMessage(incoming())
+          && incoming().senderId == request.auth.uid
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isValidId(roomId)
+          && isValidId(messageId)
+          && isActiveEmployee()
+          && (existing().senderId == request.auth.uid || isAdminOrOwner());
+      }
+    }
+
+    // --- cabins/{cabinId} ---
+    match /cabins/{cabinId} {
+      allow get: if isValidId(cabinId) && isActiveEmployee();
+      allow list: if isActiveEmployee() && resource.data.isActive is bool;
+
+      allow create: if isValidId(cabinId)
+        && isAdminOrOwner()
+        && isValidCabin(incoming())
+        && exists(/databases/$(database)/documents/rooms/$(incoming().roomId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(cabinId)
+        && isActiveEmployee()
+        && isValidCabin(incoming())
+        && incoming().roomId == existing().roomId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdminOrOwner()
+          || (
+            existing().employeeId == request.auth.uid
+            && incoming().employeeId == existing().employeeId
+            && incoming().departmentId == existing().departmentId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['accessPolicy', 'description', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(cabinId) && isAdminOrOwner();
+    }
+
+    // --- knocks/{knockId} ---
+    match /knocks/{knockId} {
+      allow get: if isValidId(knockId)
+        && isActiveEmployee()
+        && (
+          existing().senderId == request.auth.uid
+          || existing().receiverId == request.auth.uid
+          || isAdminOrOwner()
+        );
+
+      allow list: if isActiveEmployee()
+        && (
+          resource.data.senderId == request.auth.uid
+          || resource.data.receiverId == request.auth.uid
+          || isAdminOrOwner()
+        );
+
+      allow create: if isValidId(knockId)
+        && isActiveEmployee()
+        && isValidKnock(incoming())
+        && incoming().senderId == request.auth.uid
+        && incoming().status == 'pending'
+        && exists(/databases/$(database)/documents/rooms/$(incoming().roomId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(knockId)
+        && isActiveEmployee()
+        && isValidKnock(incoming())
+        && incoming().senderId == existing().senderId
+        && incoming().receiverId == existing().receiverId
+        && incoming().roomId == existing().roomId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdminOrOwner()
+          // Receiver accepts, rejects, or expires a pending knock (terminal state locked once resolved)
+          || (
+            existing().status == 'pending'
+            && existing().receiverId == request.auth.uid
+            && incoming().status in ['accepted', 'rejected', 'expired']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+          // Sender cancels or marks expired a pending knock
+          || (
+            existing().status == 'pending'
+            && existing().senderId == request.auth.uid
+            && incoming().status in ['cancelled', 'expired']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(knockId) && isAdminOrOwner();
+    }
+
+    // --- conversations/{conversationId} & messages subcollection ---
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId)
+        && isActiveEmployee()
+        && (request.auth.uid in existing().participantIds);
+
+      allow list: if isActiveEmployee()
+        && (request.auth.uid in resource.data.participantIds);
+
+      allow create: if isValidId(conversationId)
+        && isActiveEmployee()
+        && isValidConversation(incoming())
+        && incoming().createdBy == request.auth.uid
+        && (request.auth.uid in incoming().participantIds)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(conversationId)
+        && isActiveEmployee()
+        && isValidConversation(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().type == existing().type
+        && incoming().updatedAt == request.time
+        && (request.auth.uid in existing().participantIds)
+        && (
+          // Action: Update last message preview
+          (
+            incoming().participantIds == existing().participantIds
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastMessageAt', 'updatedAt'])
+          )
+          // Action: Group conversation title/member management by creator or admin
+          || (
+            existing().type == 'group'
+            && (existing().createdBy == request.auth.uid || isAdminOrOwner())
+            && (request.auth.uid in incoming().participantIds)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'participantIds', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(conversationId) && isAdminOrOwner();
+
+      match /messages/{messageId} {
+        // Master Gate: Synchronously verify membership in parent conversation
+        function isConversationParticipant() {
+          return exists(/databases/$(database)/documents/conversations/$(conversationId))
+            && (request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds);
+        }
+
+        allow get: if isValidId(conversationId) && isValidId(messageId) && isActiveEmployee() && isConversationParticipant();
+        allow list: if isValidId(conversationId) && isActiveEmployee() && isConversationParticipant() && resource.data.senderId is string;
+
+        allow create: if isValidId(conversationId)
+          && isValidId(messageId)
+          && isActiveEmployee()
+          && isValidMessage(incoming())
+          && isConversationParticipant()
+          && incoming().senderId == request.auth.uid
+          && incoming().isDeleted == false
+          && incoming().createdAt == request.time;
+
+        allow update: if isValidId(conversationId)
+          && isValidId(messageId)
+          && isActiveEmployee()
+          && isValidMessage(incoming())
+          && isConversationParticipant()
+          && existing().senderId == request.auth.uid
+          && incoming().senderId == existing().senderId
+          && incoming().createdAt == existing().createdAt
+          && incoming().messageType == existing().messageType
+          && (
+            // Action: Edit own message
+            (
+              existing().isDeleted == false
+              && incoming().editedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'editedAt'])
+            )
+            // Action: Soft-delete own message
+            || (
+              incoming().isDeleted == true
+              && incoming().editedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'isDeleted', 'editedAt'])
+            )
+          );
+
+        allow delete: if false;
+      }
+    }
+
+    // --- projects/{projectId} & tasks/discussions subcollections ---
+    match /projects/{projectId} {
+      function canReadProjectData(projData) {
+        return (request.auth.uid in projData.memberIds)
+          || projData.ownerId == request.auth.uid
+          || isDepartmentManager(projData.departmentId)
+          || isAdminOrOwner();
+      }
+
+      allow get: if isValidId(projectId) && isActiveEmployee() && canReadProjectData(existing());
+      allow list: if isActiveEmployee() && canReadProjectData(resource.data);
+
+      allow create: if isValidId(projectId)
+        && isManagerOrAbove()
+        && isValidProject(incoming())
+        && exists(/databases/$(database)/documents/departments/$(incoming().departmentId))
+        && (isAdminOrOwner() || incoming().departmentId == currentUserData().departmentId)
+        && incoming().ownerId == request.auth.uid
+        && (request.auth.uid in incoming().memberIds)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(projectId)
+        && isActiveEmployee()
+        && isValidProject(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdminOrOwner()
+          || (
+            existing().status != 'completed'
+            && (existing().ownerId == request.auth.uid || isDepartmentManager(existing().departmentId))
+            && incoming().departmentId == existing().departmentId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'memberIds', 'status', 'startDate', 'deadline', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(projectId) && isAdminOrOwner();
+
+      match /tasks/{taskId} {
+        function parentProject() {
+          return get(/databases/$(database)/documents/projects/$(projectId)).data;
+        }
+        function isProjectAccessible() {
+          return exists(/databases/$(database)/documents/projects/$(projectId))
+            && (
+              (request.auth.uid in parentProject().memberIds)
+              || parentProject().ownerId == request.auth.uid
+              || isDepartmentManager(parentProject().departmentId)
+              || isAdminOrOwner()
+            );
+        }
+        function isProjectManager() {
+          return exists(/databases/$(database)/documents/projects/$(projectId))
+            && (
+              parentProject().ownerId == request.auth.uid
+              || isDepartmentManager(parentProject().departmentId)
+              || isAdminOrOwner()
+            );
+        }
+
+        allow get: if isValidId(projectId) && isValidId(taskId) && isActiveEmployee() && isProjectAccessible();
+        allow list: if isValidId(projectId) && isActiveEmployee() && isProjectAccessible() && resource.data.status is string;
+
+        allow create: if isValidId(projectId)
+          && isValidId(taskId)
+          && isActiveEmployee()
+          && isValidTask(incoming())
+          && isProjectManager()
+          && incoming().assignedBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(projectId)
+          && isValidId(taskId)
+          && isActiveEmployee()
+          && isValidTask(incoming())
+          && isProjectAccessible()
+          && incoming().assignedBy == existing().assignedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdminOrOwner()
+            // Tier 1: Project manager updates full task details
+            || (
+              isProjectManager()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'description', 'assignedTo', 'status', 'priority', 'dueDate', 'updatedAt'
+              ])
+            )
+            // Tier 2: Assigned member updates task status only (unless terminal completed)
+            || (
+              existing().status != 'completed'
+              && existing().assignedTo == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isValidId(projectId) && isValidId(taskId) && isActiveEmployee() && isProjectManager();
+      }
+
+      match /discussions/{discussionId} {
+        function isDiscussionMember() {
+          return exists(/databases/$(database)/documents/projects/$(projectId))
+            && (
+              (request.auth.uid in get(/databases/$(database)/documents/projects/$(projectId)).data.memberIds)
+              || get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid
+              || isAdminOrOwner()
+            );
+        }
+
+        allow get: if isValidId(projectId) && isValidId(discussionId) && isActiveEmployee() && isDiscussionMember();
+        allow list: if isValidId(projectId) && isActiveEmployee() && isDiscussionMember() && resource.data.authorId is string;
+
+        allow create: if isValidId(projectId)
+          && isValidId(discussionId)
+          && isActiveEmployee()
+          && isValidProjectDiscussion(incoming())
+          && isDiscussionMember()
+          && incoming().authorId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(projectId)
+          && isValidId(discussionId)
+          && isActiveEmployee()
+          && isValidProjectDiscussion(incoming())
+          && isDiscussionMember()
+          && existing().authorId == request.auth.uid
+          && incoming().authorId == existing().authorId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt']);
+
+        allow delete: if isValidId(projectId) && isValidId(discussionId) && isActiveEmployee()
+          && (existing().authorId == request.auth.uid || isAdminOrOwner());
+      }
+    }
+
+    // --- meetings/{meetingId} ---
+    match /meetings/{meetingId} {
+      allow get: if isValidId(meetingId) && isActiveEmployee();
+      allow list: if isActiveEmployee() && resource.data.status in ['scheduled', 'live', 'completed', 'cancelled'];
+
+      allow create: if isValidId(meetingId)
+        && isActiveEmployee()
+        && isValidMeeting(incoming())
+        && exists(/databases/$(database)/documents/rooms/$(incoming().roomId))
+        && incoming().organizerId == request.auth.uid
+        && incoming().status in ['scheduled', 'live']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(meetingId)
+        && isActiveEmployee()
+        && isValidMeeting(incoming())
+        && incoming().organizerId == existing().organizerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdminOrOwner()
+          // Organizer updates schedule, invites, or status (not after cancelled/completed)
+          || (
+            existing().status in ['scheduled', 'live']
+            && existing().organizerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'roomId', 'participantIds', 'scheduledAt', 'status', 'updatedAt'
+            ])
+          )
+          // Active employee joins a non-cancelled meeting (can only add self)
+          || (
+            existing().status in ['scheduled', 'live']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['participantIds', 'status', 'updatedAt'])
+            && incoming().status in ['scheduled', 'live']
+            && (request.auth.uid in incoming().participantIds)
+            && incoming().participantIds.hasAll(existing().participantIds)
+            && incoming().participantIds.size() <= existing().participantIds.size() + 1
+          )
+          // Active employee leaves a meeting (can only remove self)
+          || (
+            existing().status in ['scheduled', 'live']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['participantIds', 'status', 'updatedAt'])
+            && incoming().status in ['scheduled', 'live']
+            && (request.auth.uid in existing().participantIds)
+            && !(request.auth.uid in incoming().participantIds)
+            && existing().participantIds.hasAll(incoming().participantIds)
+            && incoming().participantIds.size() + 1 == existing().participantIds.size()
+          )
+        );
+
+      allow delete: if isValidId(meetingId) && isAdminOrOwner();
+    }
+
+    // --- announcements/{announcementId} ---
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && isActiveEmployee();
+      allow list: if isActiveEmployee() && resource.data.priority in ['normal', 'important', 'urgent'];
+
+      allow create: if isValidId(announcementId)
+        && isAdminOrOwner()
+        && isValidAnnouncement(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(announcementId)
+        && isActiveEmployee()
+        && isValidAnnouncement(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Admin/Owner edits announcement content
+          isAdminOrOwner()
+          // Active employee marks announcement as read (adds own UID to readByIds without removing others)
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['readByIds', 'updatedAt'])
+            && (request.auth.uid in incoming().readByIds)
+            && incoming().readByIds.hasAll(existing().readByIds)
+            && incoming().readByIds.size() <= existing().readByIds.size() + 1
+          )
+        );
+
+      allow delete: if isValidId(announcementId) && isAdminOrOwner();
+    }
+
+    // --- knowledgeArticles/{articleId} (Knowledge Hub) ---
+    match /knowledgeArticles/{articleId} {
+      allow get: if isValidId(articleId) && isActiveEmployee();
+      allow list: if isActiveEmployee() && resource.data.category is string;
+
+      allow create: if isValidId(articleId)
+        && isManagerOrAbove()
+        && isValidKnowledgeArticle(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(articleId)
+        && isManagerOrAbove()
+        && isValidKnowledgeArticle(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdminOrOwner()
+          || (
+            existing().authorId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'content', 'departmentId', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(articleId) && isAdminOrOwner();
+    }
+
+    // --- notifications/{notificationId} ---
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId)
+        && isActiveEmployee()
+        && (existing().recipientId == request.auth.uid || isAdminOrOwner());
+
+      allow list: if isActiveEmployee()
+        && (resource.data.recipientId == request.auth.uid || isAdminOrOwner());
+
+      allow create: if isValidId(notificationId)
+        && isActiveEmployee()
+        && isValidNotification(incoming())
+        && incoming().isRead == false
+        && (
+          incoming().recipientId == request.auth.uid
+          || exists(/databases/$(database)/documents/directory/$(incoming().recipientId))
+        )
+        && incoming().createdAt == request.time;
+
+      allow update: if isValidId(notificationId)
+        && isActiveEmployee()
+        && isValidNotification(incoming())
+        && existing().recipientId == request.auth.uid
+        && incoming().recipientId == existing().recipientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+
+      allow delete: if isValidId(notificationId)
+        && isActiveEmployee()
+        && (existing().recipientId == request.auth.uid || isAdminOrOwner());
+    }
+
+    // --- auditLogs/{logId} (Append-Only; Readable strictly by Owner) ---
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isOwnerRole();
+      allow list: if isOwnerRole() && resource.data.action is string;
+
+      allow create: if isValidId(logId)
+        && isActiveEmployee()
+        && isValidAuditLog(incoming())
+        && incoming().actorId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // --- workspaceConfig/{configId} ---
+    match /workspaceConfig/{configId} {
+      allow get: if isValidId(configId) && isActiveEmployee();
+      allow list: if isActiveEmployee() && resource.data.orgName is string;
+
+      allow create, update: if isValidId(configId)
+        && isAdminOrOwner()
+        && isValidWorkspaceConfig(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    // --- presenceFallback/{userId} ---
+    match /presenceFallback/{userId} {
+      allow get: if isValidId(userId) && isActiveEmployee();
+      allow list: if isActiveEmployee() && resource.data.status is string;
+
+      allow create, update: if isValidId(userId)
+        && isActiveEmployee()
+        && isOwnerOfDoc(userId)
+        && isValidPresenceState(incoming())
+        && incoming().uid == userId
+        && incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+  }
+}

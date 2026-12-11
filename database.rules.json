@@ -1,0 +1,25 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "presence": {
+      ".read": "auth != null && auth.token.email_verified == true",
+      "$uid": {
+        ".write": "auth != null && auth.uid == $uid && auth.token.email_verified == true",
+        ".validate": "newData.hasChildren(['uid', 'status', 'location', 'lastChanged']) && newData.child('uid').val() == $uid && (newData.child('status').val() == 'available' || newData.child('status').val() == 'busy' || newData.child('status').val() == 'in_meeting' || newData.child('status').val() == 'away' || newData.child('status').val() == 'dnd' || newData.child('status').val() == 'offline') && (newData.child('location').val() == 'personal_cabin' || newData.child('location').val() == 'creative_studio' || newData.child('location').val() == 'development' || newData.child('location').val() == 'management' || newData.child('location').val() == 'meeting_room' || newData.child('location').val() == 'lounge' || newData.child('location').val() == 'remote') && newData.child('lastChanged').isNumber()",
+        "roomId": {
+          ".validate": "newData.isString() && newData.val().length <= 128"
+        },
+        "activity": {
+          ".validate": "newData.isString() && newData.val().length <= 140"
+        },
+        "connectionState": {
+          ".validate": "newData.val() == 'online' || newData.val() == 'offline'"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}
